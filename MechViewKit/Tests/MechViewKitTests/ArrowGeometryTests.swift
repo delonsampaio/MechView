@@ -201,12 +201,12 @@ struct ArrowGeometryTests {
         }
     }
 
+    /// At these sizes no side has room for a tail of the minimum length, so each one is outline-only
+    /// (and nothing traps on the tiny arithmetic).
     @Test func tinyImagesDoNotTrap() {
         for size in [CGSize(width: 1, height: 1), CGSize(width: 2, height: 2), CGSize(width: 0.5, height: 100)] {
             let box = CGRect(x: 0, y: 0, width: size.width / 2, height: size.height / 2)
-            if case .arrow(let arrow) = ArrowGeometry.callout(for: box, imageSize: size) {
-                #expect(!segmentIntersects(arrow, box))
-            }
+            #expect(ArrowGeometry.callout(for: box, imageSize: size) == .outlineOnly, "size \(size)")
         }
     }
 
