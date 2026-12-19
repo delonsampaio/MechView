@@ -42,6 +42,10 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
     // MARK: Recalls
 
     /// Throws only `CancellationError`; every other failure is returned as `.notChecked` / `.noMatch`.
+    ///
+    /// `modelOverride` is TRUSTED as a recall-catalog name: it skips the catalog and an empty answer counts as
+    /// `.checked` with zero recalls. Callers must only pass a name the user picked from the offered
+    /// `.needsModelPick` list, never free text.
     public func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup {
         let year = vehicle.modelYear.trimmingCharacters(in: .whitespacesAndNewlines)
         let make = vehicle.make.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,12 +101,14 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         try Task.checkCancellation()
 
         let (data, response) = reply
-        let envelope = try? JSONDecoder().decode(RecallsEnvelope.self, from: data)
+        let envelope = (try? JSONDecoder().decode(Envelope<WireRecall>.self, from: data)).flatMap {
+            $0.isComplete ? $0 : nil
+        }
         switch (response.statusCode, envelope) {
         case (200, let envelope?) where !envelope.results.isEmpty:
             return result(.checked, model, envelope.results.map(\.recall))
         case (200, let envelope?) where envelope.results.isEmpty,
-             (400, let envelope?) where envelope.results.isEmpty && envelope.isDocumentedEmpty:
+             (400, let envelope?) where envelope.results.isEmpty:
             return result(fromCatalog ? .checked : .noMatch, model, [])
         case (200, nil), (400, _):
             return result(.notChecked(reason: Self.reason(.unreadableReply)), model, [])
@@ -127,7 +133,9 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         try Task.checkCancellation()
 
         let (data, response) = reply
-        let envelope = try? JSONDecoder().decode(CatalogEnvelope.self, from: data)
+        let envelope = (try? JSONDecoder().decode(Envelope<CatalogEntry.Entry>.self, from: data)).flatMap {
+            $0.isComplete ? $0 : nil
+        }
         switch (response.statusCode, envelope) {
         case (200, let envelope?):
             return .success(envelope.results.map(\.model.text))
@@ -178,20 +186,24 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         components.percentEncodedQuery = query
             .map { "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
             .joined(separator: "&")
-        return URLRequest(url: components.url!)
+        return URLRequest(url: components.url!, timeoutInterval: requestTimeout)
     }
 
     // MARK: Helpers
 
+    /// Every NHTSA request times out after 15 s (never the Gemini transport's long timeouts).
+    static let requestTimeout: TimeInterval = 15
+
     static func decodeRequest(_ vin: VIN, modelYear: String?) throws -> URLRequest {
-        var text = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/\(pathSegment(vin.value))?format=json"
-        if let modelYear, !modelYear.isEmpty { text += "&modelyear=\(pathSegment(modelYear))" }
+        var text = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/\(strictlyEscaped(vin.value))?format=json"
+        if let modelYear, !modelYear.isEmpty { text += "&modelyear=\(strictlyEscaped(modelYear))" }
         guard let url = URL(string: text) else { throw VehicleLookupError.unreadableReply }
-        return URLRequest(url: url)
+        return URLRequest(url: url, timeoutInterval: requestTimeout)
     }
 
-    /// Percent-encodes everything except ASCII letters and digits, so no input can break out of the path.
-    static func pathSegment(_ text: String) -> String {
+    /// Percent-encodes everything except ASCII letters and digits (used for the VIN path segment and the
+    /// `modelyear` query value), so no input can break out of its place in the URL.
+    static func strictlyEscaped(_ text: String) -> String {
         var allowed = CharacterSet()
         allowed.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
         return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
@@ -229,8 +241,25 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
 
     // MARK: Wire shapes
 
-    private struct CatalogEnvelope: Decodable {
-        let results: [Entry]
+    /// Shared rules for both api.nhtsa.gov envelopes. NHTSA does not paginate these endpoints (we assume the
+    /// full list comes back in one reply), so a count larger than the list means the reply is incomplete and is
+    /// treated as unreadable rather than silently truncated. A missing count is accepted (the list is taken as
+    /// complete); a count that is present but not an integer fails the decode. The documented empty reply is
+    /// a decodable empty `results` whose count is 0 or missing, which is exactly `isComplete && isEmpty`.
+    private struct Envelope<Item: Decodable>: Decodable {
+        let count: Int?
+        let results: [Item]
+        var isComplete: Bool { (count ?? results.count) <= results.count }
+
+        enum CodingKeys: String, CodingKey { case upper = "Count", lower = "count", results }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            count = try c.decodeIfPresent(Int.self, forKey: .upper) ?? c.decodeIfPresent(Int.self, forKey: .lower)
+            results = try c.decode([Item].self, forKey: .results)
+        }
+    }
+
+    private enum CatalogEntry {
         struct Entry: Decodable {
             let model: FlexibleString
             init(from decoder: Decoder) throws {
@@ -241,21 +270,10 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         }
     }
 
-    private struct RecallsEnvelope: Decodable {
-        let count: Int?
-        let results: [WireRecall]
-        /// The documented no-match body: `{"Count":0,...,"results":[]}`.
-        var isDocumentedEmpty: Bool { count == nil || count == 0 }
-        enum CodingKeys: String, CodingKey { case count = "Count", results }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            count = try? c.decodeIfPresent(Int.self, forKey: .count)
-            results = try c.decode([WireRecall].self, forKey: .results)
-        }
-    }
-
-    /// One recallsByVehicle result. Every field is optional on the wire; booleans may arrive as strings,
-    /// and older records spell Consequence as `Conequence`.
+    /// One recallsByVehicle result. A non-empty `NHTSACampaignNumber` is required (otherwise the decode fails and
+    /// the whole reply is unreadable, so a malformed entry can never become a blank recall or a false zero).
+    /// Every other field is optional; booleans may arrive as strings, and older records spell Consequence as
+    /// `Conequence`.
     private struct WireRecall: Decodable {
         let recall: Recall
 
@@ -268,11 +286,15 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
             let c = try decoder.container(keyedBy: Key.self)
             func text(_ key: Key) -> String? { ((try? c.decodeIfPresent(FlexibleString.self, forKey: key)) ?? nil)?.text }
             func flag(_ key: Key) -> Bool { ((try? c.decodeIfPresent(FlexibleBool.self, forKey: key)) ?? nil)?.value ?? false }
+            guard let campaign = text(.NHTSACampaignNumber)?.nonEmpty else {
+                throw DecodingError.keyNotFound(Key.NHTSACampaignNumber, .init(
+                    codingPath: c.codingPath, debugDescription: "recall without a campaign number"))
+            }
             let consequence = text(.Consequence)?.nonEmpty ?? text(.Conequence) ?? ""
             let dateText = text(.ReportReceivedDate) ?? ""
             let notesNull = (try? c.decodeNil(forKey: .Notes)) ?? true
             recall = Recall(
-                campaignNumber: text(.NHTSACampaignNumber) ?? "", component: text(.Component) ?? "",
+                campaignNumber: campaign, component: text(.Component) ?? "",
                 summary: text(.Summary) ?? "", consequence: consequence, remedy: text(.Remedy) ?? "",
                 reportReceivedDateText: dateText,
                 reportReceivedDate: NHTSAVehicleProvider.parseReceivedDate(dateText),
@@ -313,7 +335,8 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
             } else if let string = try? container.decode(String.self) {
                 text = string.trimmingCharacters(in: .whitespacesAndNewlines)
             } else if let number = try? container.decode(Double.self) {
-                text = String(number)
+                // 2011 stays "2011", not "2011.0".
+                text = number == number.rounded() && abs(number) < 1e15 ? String(Int64(number)) : String(number)
             } else if let flag = try? container.decode(Bool.self) {
                 text = flag ? "true" : "false"
             } else {

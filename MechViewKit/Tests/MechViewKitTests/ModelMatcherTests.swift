@@ -45,3 +45,9 @@ import Testing
     #expect(ModelMatcher.match("X3", in: ["", "  ", "-", "128I"]) == .none)
     #expect(ModelMatcher.match("X3", in: ["", "X3"]) == .exact("X3"))
 }
+
+@Test func catalogIsDeduplicatedIgnoringCaseKeepingFirstSpelling() {
+    #expect(ModelMatcher.match("128", in: ["128i", "128I", "128I COUPE", "128i coupe"]) == .candidates(["128I COUPE", "128i"]))
+    #expect(ModelMatcher.match("128 I", in: ["128i", "128I"]) == .exact("128i"))
+    #expect(ModelMatcher.match("1", in: ["128I", "128i", "135I"]) == .candidates(["128I", "135I"]))
+}

@@ -82,7 +82,7 @@ public struct Recall: Codable, Sendable, Equatable {
 /// The outcome of a model-level recall lookup, with what was asked so a stale result can be recognised.
 public struct RecallLookup: Codable, Sendable, Equatable {
     public enum Status: Codable, Sendable, Equatable {
-        /// Recalls were fetched for a model name that came from NHTSA's recall catalog; zero or more results.
+        /// Recalls found, or a catalog/override name that returned zero.
         case checked
         /// NHTSA has no records under the vPIC name: none exist, or the name differs.
         case noMatch

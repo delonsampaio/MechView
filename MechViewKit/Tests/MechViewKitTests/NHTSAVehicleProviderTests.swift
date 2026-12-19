@@ -13,11 +13,13 @@ private enum Step: Sendable {
 private actor FakeTransport: HTTPTransport {
     private var script: [Step]
     private(set) var urls: [URL] = []
+    private(set) var timeouts: [TimeInterval] = []
 
     init(_ script: [Step]) { self.script = script }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         urls.append(request.url!)
+        timeouts.append(request.timeoutInterval)
         guard !script.isEmpty else { throw URLError(.cannotConnectToHost) }
         switch script.removeFirst() {
         case .failure(let code): throw URLError(code)
@@ -507,4 +509,90 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         return try await p3.recalls(for: vehicle())
     }
     await #expect(throws: CancellationError.self) { try await task.value }
+}
+
+// MARK: - Fix round 1
+
+@Test func everyNHTSARequestHasA15SecondTimeout() async throws {
+    let (p, transport) = provider([.response(200, body())])
+    _ = try await p.decode(validVIN)
+    let (p2, transport2) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    _ = try await p2.recalls(for: vehicle())
+    #expect(await transport.timeouts == [15])
+    #expect(await transport2.timeouts == [15, 15])
+}
+
+@Test func unicodeMakeAndModelAreUTF8PercentEncoded() async throws {
+    let (p, transport) = provider([.response(200, catalog([])), .response(400, fixture("recalls-nomatch-400.json"))])
+    _ = try await p.recalls(for: vehicle(make: "CITROËN", model: "Ü 3 🚗"))
+    let urls = await transport.urls.map(\.absoluteString)
+    #expect(urls == [
+        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=CITRO%C3%8BN&issueType=r",
+        "https://api.nhtsa.gov/recalls/recallsByVehicle?make=CITRO%C3%8BN&model=%C3%9C%203%20%F0%9F%9A%97&modelYear=2011",
+    ])
+}
+
+@Test func numericVPICValuesRenderWithoutAFraction() async throws {
+    let data = json(#"{"ModelYear":2011,"Make":"BMW","Model":"X3","DisplacementL":3.5,"ErrorCode":0}"#)
+    let (p, _) = provider([.response(200, data)])
+    let info = try await p.decode(validVIN)
+    #expect(info.modelYear == "2011")
+    #expect(info.errorCodes == ["0"])
+    #expect(info.engine == "3.5 L")
+}
+
+@Test func recallWithoutCampaignNumberMakesTheReplyUnreadable() async throws {
+    let bodies = [
+        #"{"Count":1,"Message":"ok","results":[{}]}"#,
+        #"{"Count":1,"Message":"ok","results":[{"nhtsaCampaignNumber":"17V683000","summary":"x"}]}"#,
+        #"{"Count":2,"Message":"ok","results":[{"NHTSACampaignNumber":"17V683000"},{"NHTSACampaignNumber":"  "}]}"#,
+    ]
+    for text in bodies {
+        // Never silently dropped into a false zero, on either path.
+        for catalogModels in [[], ["X3"]] {
+            let (p, _) = provider([.response(200, catalog(catalogModels)), .response(200, Data(text.utf8))])
+            let lookup = try await p.recalls(for: vehicle())
+            #expect(lookup.status == .notChecked(reason: "NHTSA reply unreadable"), "\(text)")
+            #expect(lookup.recalls.isEmpty)
+        }
+    }
+    // The real reply still decodes.
+    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    #expect(try await p.recalls(for: vehicle()).recalls.count == 4)
+}
+
+@Test func countLargerThanResultsIsNotCheckedNeverTruncated() async throws {
+    let one = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/nhtsa/recalls-legacy-conequence.json"), encoding: .utf8)
+        .replacingOccurrences(of: #""Count":\s*1"#, with: #""Count":7"#, options: .regularExpression)
+    #expect(one.contains(#""Count":7"#))
+    let (p, _) = provider([.response(200, catalog([])), .response(200, Data(one.utf8))])
+    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+
+    // Catalog with a larger count than it lists.
+    let shortCatalog = Data(#"{"count":5,"message":"ok","results":[{"modelYear":"2011","make":"BMW","model":"X3"}]}"#.utf8)
+    let (p2, transport2) = provider([.response(200, shortCatalog)])
+    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+    #expect(await transport2.urls.count == 1)
+
+    // A count that matches is fine.
+    let (p3, _) = provider([.response(200, catalog(["X3"])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    #expect(try await p3.recalls(for: vehicle()).status == .checked)
+}
+
+@Test func emptyFourHundredRulesMatchInBothSteps() async throws {
+    // Decodable empty results with Count 0 or no Count at all: the documented empty reply, in both steps.
+    for countPart in [#""Count":0,"count":0,"#, ""] {
+        let empty = Data("{\(countPart)\"results\":[]}".utf8)
+        let (p, transport) = provider([.response(400, empty), .response(400, empty)])
+        #expect(try await p.recalls(for: vehicle()).status == .noMatch, "\(countPart)")
+        #expect(await transport.urls.count == 2)
+    }
+    // A non-zero count with empty results, or no results key, is unreadable in both steps.
+    for bad in [#"{"Count":3,"count":3,"results":[]}"#, #"{"Count":0,"count":0}"#] {
+        let (pCatalog, _) = provider([.response(400, Data(bad.utf8))])
+        #expect(try await pCatalog.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
+        let (pRecalls, _) = provider([.response(200, catalog([])), .response(400, Data(bad.utf8))])
+        #expect(try await pRecalls.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
+    }
 }

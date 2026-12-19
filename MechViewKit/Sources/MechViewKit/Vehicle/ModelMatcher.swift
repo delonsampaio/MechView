@@ -15,12 +15,12 @@ public enum ModelMatcher {
         let modelKey = alphanumericKey(model)
         guard !modelKey.isEmpty else { return .none }
 
-        // Trim, drop entries with nothing alphanumeric in them, de-duplicate keeping the first spelling.
+        // Trim, drop entries with nothing alphanumeric in them, de-duplicate ignoring case keeping the first spelling.
         var entries: [String] = []
         var seen = Set<String>()
         for raw in catalog {
             let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !alphanumericKey(entry).isEmpty, seen.insert(entry).inserted else { continue }
+            guard !alphanumericKey(entry).isEmpty, seen.insert(entry.lowercased()).inserted else { continue }
             entries.append(entry)
         }
 
