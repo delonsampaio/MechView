@@ -1,0 +1,28 @@
+{
+  "Count": 136,
+  "Message": "Results returned successfully. NOTE: Any missing decoded values should be interpreted as NHTSA does not have data on the specific variable. Missing value should NOT be interpreted as an indication that the feature or technology is unavailable for the vehicle.",
+  "SearchCriteria": "VIN(s): 12345",
+  "Results": [
+    {
+      "AdditionalErrorText": "",
+      "BodyClass": "",
+      "DisplacementL": "",
+      "DriveType": "",
+      "EngineCylinders": "",
+      "EngineHP": "",
+      "ErrorCode": "6,8,11",
+      "ErrorText": "6 - Incomplete VIN; 8 - No detailed data available currently; 11 - Incorrect Model Year, decoded data may not be accurate!",
+      "FuelTypePrimary": "",
+      "Make": "SHERMAN + REILLY",
+      "Model": "",
+      "ModelYear": "",
+      "PlantCountry": "",
+      "Series": "",
+      "SuggestedVIN": "",
+      "TransmissionStyle": "",
+      "Trim": "",
+      "VIN": "12345",
+      "VehicleType": ""
+    }
+  ]
+}
