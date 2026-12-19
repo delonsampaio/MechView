@@ -12,10 +12,14 @@ public struct VIN: Sendable, Equatable, Codable {
     /// Longest input kept, so a pasted blob cannot explode. Anything past a valid 17 is wrong anyway.
     static let maxStoredLength = 64
 
-    /// Normalises in this order: strip whitespace and every kind of dash, uppercase, THEN clamp to 64 characters
-    /// (stripping before clamping, so padding cannot push real characters out).
+    /// Normalises in this order: strip invisible format characters, whitespace and every kind of dash, uppercase,
+    /// THEN clamp to 64 characters (stripping before clamping, so padding cannot push real characters out).
     public init(_ raw: String) {
-        let stripped = raw.filter { !$0.isWhitespace && !Self.isDash($0) }
+        // Scalar level first: ZWJ/ZWNJ and the like fuse with the letter before them into one Character, so a
+        // Character filter alone would keep them.
+        var visible = String.UnicodeScalarView()
+        visible.append(contentsOf: raw.unicodeScalars.filter { !Self.invisibles.contains($0) })
+        let stripped = String(visible).filter { !$0.isWhitespace && !Self.isDash($0) }
         self.value = String(stripped.uppercased().prefix(Self.maxStoredLength))
     }
 
@@ -31,6 +35,10 @@ public struct VIN: Sendable, Equatable, Codable {
         let expected: Character = remainder == 10 ? "X" : Character(String(remainder))
         return chars[8] == expected ? .valid : .checksumMismatch
     }
+
+    /// Zero-width space, ZWNJ, ZWJ, zero-width no-break space (BOM), soft hyphen and word joiner: invisible
+    /// characters that come along when a VIN is copied from a web page, a PDF or a message.
+    private static let invisibles: Set<Unicode.Scalar> = ["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{00AD}", "\u{2060}"]
 
     private static let weights = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2]
 

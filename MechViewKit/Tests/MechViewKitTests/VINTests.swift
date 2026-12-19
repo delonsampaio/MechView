@@ -79,6 +79,28 @@ struct VINTests {
         #expect(vin.check == .valid)
     }
 
+    @Test func invisibleFormatCharactersAreStripped() {
+        // zero-width space, ZWNJ, ZWJ, BOM / zero-width no-break space, soft hyphen, word joiner
+        let invisibles = ["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{00AD}", "\u{2060}"]
+        for mark in invisibles {
+            // In the middle, after a letter (ZWJ/ZWNJ would otherwise fuse with it into one Character), and at the ends.
+            let vin = VIN(mark + "1HGCM" + mark + "82633A004352" + mark)
+            #expect(vin.value == valid, "U+\(String(mark.unicodeScalars.first!.value, radix: 16, uppercase: true))")
+            #expect(vin.check == .valid)
+        }
+        // Text pasted from a web page or a PDF, with several of them mixed with spaces and dashes.
+        let pasted = "\u{FEFF} 1HG\u{00AD}CM\u{200B}-8263\u{2060}3A\u{200D}004\u{200C}352 \n"
+        #expect(VIN(pasted).value == valid)
+        #expect(VIN(pasted).check == .valid)
+        // A zero-width character alone is empty.
+        #expect(VIN("\u{200B}\u{FEFF}").value == "")
+    }
+
+    @Test func invisiblesBeyondTheClampAreStrippedFirst() {
+        let vin = VIN(String(repeating: "\u{200B}", count: 100) + valid + String(repeating: "\u{00AD}", count: 100))
+        #expect(vin.value == valid)
+    }
+
     @Test func codableRoundTrips() throws {
         let data = try JSONEncoder().encode(VIN(valid))
         #expect(try JSONDecoder().decode(VIN.self, from: data) == VIN(valid))
