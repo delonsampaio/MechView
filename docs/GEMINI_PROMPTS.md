@@ -92,3 +92,40 @@ Report findings ordered by severity (must-fix vs suggestion), citing the task nu
 
 Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
 ```
+
+---
+
+## Pause A — Prompt 4 `[FOR VS CODE GEMINI]` — review of Tasks 1-5 (models, sorting, geometry, Xcode project)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Neon (routine code review; Carbon if you want the deepest pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the code built so far against the specification @docs/SPEC.md (sections 5, 7, 8 and 9) and the rules in @CLAUDE.md.
+
+Source files:
+@MechViewKit/Sources/MechViewKit/Models/Finding.swift
+@MechViewKit/Sources/MechViewKit/Models/Pass1Decoder.swift
+@MechViewKit/Sources/MechViewKit/Models/Pass2Result.swift
+@MechViewKit/Sources/MechViewKit/Sorting/FindingSorter.swift
+@MechViewKit/Sources/MechViewKit/Geometry/NormalizedBox.swift
+@MechViewKit/Sources/MechViewKit/Geometry/ArrowGeometry.swift
+Tests:
+@MechViewKit/Tests/MechViewKitTests/Pass1DecoderTests.swift
+@MechViewKit/Tests/MechViewKitTests/FindingSorterTests.swift
+@MechViewKit/Tests/MechViewKitTests/NormalizedBoxTests.swift
+@MechViewKit/Tests/MechViewKitTests/ArrowGeometryTests.swift
+Project setup:
+@MechView.xcodeproj/project.pbxproj
+@Config/Base.xcconfig
+@Config/Info.plist
+@Secrets.example.xcconfig
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Correctness bugs: decoding of model output (lenient/strict rules in SPEC 7.1 and 7.2), the y-before-x box_2d conversion, the sort and client-assigned ID rules, and the arrow placement rules in SPEC section 9 (an arrow must never cover the defect, must stay inside the image, and outline-only is used when there is no room).
+2. Tests that could not actually fail, or edge cases the tests miss (NaN/infinite values, boxes at image edges, tiny boxes, portrait and landscape images).
+3. Swift 6 strict-concurrency or Sendable problems.
+4. Deviations from the spec or from the rules in CLAUDE.md (for example imports other than Foundation and CoreGraphics in MechViewKit).
+5. Xcode project problems: wrong deployment target or Swift language mode, the package link, the shared scheme, how Secrets.xcconfig is included (the project must build with or without the real file), and anything that could leak the API key.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
+```
