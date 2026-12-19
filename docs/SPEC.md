@@ -77,11 +77,11 @@ state.json            single source of truth: schemaVersion, stage, upload {name
                       current revision number, errors
 r<N>/                 one folder per Pass 1 run ("revision")
   config.json         model, fps, thinking, prompt hash that produced this revision
-  pass1.json          {"rawResponse", "findings", "dropped"}
+  pass1.json          {"rawResponse": <model text>, "findings": [Finding, sorted, ids f1...], "dropped": [{"index", "reason"}]}
   report.json         the versioned InspectionReport for this revision
-  frames/<id>.jpg
-  pass2/<id>.json
-  annotated/<id>.jpg
+  frames/<id>.jpg     the JPEG sent to Pass 2 that the box belongs to
+  pass2/<id>.json     {"usedTimestamp": <s>, "box_2d": [ymin,xmin,ymax,xmax] | null, "found": bool, "error": <text, only on failure>}
+  annotated/<id>.jpg  frames/<id>.jpg with the arrow (unchanged when there is no box)
 ```
 Rules:
 - **Revisions:** a Playground "Re-run Pass 1" creates `r<N+1>/` and leaves older revisions intact (so results can be compared, and stale frames/IDs can't collide). Upload and originals are shared across revisions.
@@ -89,6 +89,7 @@ Rules:
 - **Upload record first:** `state.json` records the Files API `name`/`uri` as soon as the upload finalizes (stage `uploading`), before `ACTIVE` polling, so a crash mid-poll resumes polling instead of re-uploading.
 - **Resume:** continue from the last stage whose output exists and validates. An upload older than 47 h is expired and re-uploaded.
 - **Finding IDs are assigned by the client** (`f1`, `f2`, … in timestamp order, after decoding). The model's own `id` is ignored, so file names are always safe and unique.
+- **Failures:** any error sets `stage = failed`, `failedStage` to the stage being worked on (`compressed`, `uploading`, `pass1Done`, `pass2Done` or `rendered`) and a readable `failureMessage`; `start` never throws. A later `start` resumes at `failedStage`. Cancellation is not a failure: the run stays at its last finished stage. If some Pass 2 calls fail, the report is still written (those findings without an arrow) and the run is `failed` at `pass2Done`; retrying repeats only those findings.
 - **Reentrancy:** the pipeline keeps at most one active task per run UUID; a second Retry or Playground action while one is running is ignored (or queued), so a run can never double-upload.
 - **Duration check:** at import, reject clips under 1 s; warn (but allow) over 3 minutes. Product target is 30 s–3 min.
 - **Report wrapper:** the rendered report is a versioned `InspectionReport` (`schemaVersion`, run metadata, findings), so M2 (VIN/recalls/PDF) extends the wrapper and never rewrites `pass1.json`.
