@@ -8,6 +8,7 @@ struct ReportView: View {
     let makeVehicleModel: @MainActor () -> VehicleViewModel
     @State private var vehicle: VehicleViewModel?
     @State private var showsVehicleSheet = false
+    @State private var vehicleLoaded = false
 
     init(model: ReportViewModel, makeVehicleModel: @escaping @MainActor () -> VehicleViewModel) {
         _model = State(initialValue: model)
@@ -48,12 +49,16 @@ struct ReportView: View {
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            if vehicle == nil {
-                let created = makeVehicleModel()
-                vehicle = created
-                await created.load()
+            let current = vehicle ?? makeVehicleModel()
+            vehicle = current
+            // The report and the vehicle load side by side. A vehicle load cut short by leaving the
+            // screen is not counted, so it runs again when the view comes back.
+            async let report: Void = model.load()
+            if !vehicleLoaded {
+                await current.load()
+                if !Task.isCancelled { vehicleLoaded = true }
             }
-            await model.load()
+            await report
         }
         .sheet(isPresented: $showsVehicleSheet) {
             if let vehicle {

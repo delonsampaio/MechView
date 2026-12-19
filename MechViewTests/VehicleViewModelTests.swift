@@ -293,6 +293,27 @@ struct VehicleViewModelTests {
         #expect(model.retryTargetsTypedVIN)
     }
 
+    @Test func isUnverifiedCurrentFollowsTheShownDecodeAndTheField() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))])
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        #expect(!model.isUnverifiedCurrent)  // nothing looked up
+        model.vinText = badChecksumVIN
+        await model.lookUp(overrideCheck: true)
+        #expect(model.isUnverifiedCurrent)
+        model.vinText = otherValidVIN  // the decode no longer belongs to the field
+        #expect(!model.isUnverifiedCurrent)
+        model.vinText = badChecksumVIN
+        #expect(model.isUnverifiedCurrent)
+
+        let trustedModel = VehicleViewModel(runID: run, store: rig.store, provider: FakeVehicleProvider())
+        trustedModel.vinText = validVIN
+        await trustedModel.lookUp()
+        #expect(!trustedModel.isUnverifiedCurrent)
+    }
+
     @Test func staleLoadNeverOverwritesANewerLookUp() async throws {
         let rig = VehicleRig()
         defer { rig.cleanUp() }

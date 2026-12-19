@@ -78,6 +78,9 @@ final class VehicleViewModel {
         return vehicle
     }
 
+    /// The decode on hand belongs to the VIN in the field and NHTSA could not verify it.
+    var isUnverifiedCurrent: Bool { currentVehicle?.trusted == false }
+
     /// An unverified decode (with NHTSA's own text) first, else a problem with the typed VIN.
     var warning: String? {
         if let vehicle = currentVehicle, !vehicle.trusted {

@@ -18,6 +18,7 @@ struct VehicleReportCard: View {
                 HStack(spacing: 8) {
                     ProgressView()
                     Text("Checking\u{2026}").font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Button(action: onOpen) {
@@ -53,12 +54,14 @@ struct VehicleReportCard: View {
             Text("VIN \(info.vin)")
                 .font(.system(.footnote, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .accessibilityLabel("VIN \(VehicleStyle.spelled(info.vin))")
             if let line = recallLine {
                 Text(line).font(.footnote).foregroundStyle(.secondary)
             }
         } else if let vin = vehicle.savedVIN {
             Text("VIN \(vin)")
                 .font(.system(.body, design: .monospaced))
+                .accessibilityLabel("VIN \(VehicleStyle.spelled(vin))")
             Text("Saved. Not looked up yet.").font(.footnote).foregroundStyle(.secondary)
         } else {
             Text("Add the VIN to see the decoded vehicle and its model-level recalls.")
@@ -92,14 +95,21 @@ struct VehicleReportCard: View {
 struct VehicleSheet: View {
     @Bindable var vehicle: VehicleViewModel
     let onDone: () -> Void
+    @FocusState private var vinFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Starts a vehicle action and puts the keyboard away so the results are not covered.
+    private func start(_ action: @escaping @MainActor () async -> Void) {
+        vinFocused = false
+        Task { await action() }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if untrustedDecodeOnScreen { warningBanner }
                     vinSection
-                    if !untrustedDecodeOnScreen { warningBanner }
+                    warningBanner
                     suggestedVINButton
                     actions
                     failureMessage
@@ -124,11 +134,6 @@ struct VehicleSheet: View {
         }
     }
 
-    private var untrustedDecodeOnScreen: Bool {
-        guard let info = vehicle.record?.vehicle else { return false }
-        return !info.trusted && info.vin == vehicle.vinText
-    }
-
     // MARK: VIN entry
 
     private var vinSection: some View {
@@ -141,9 +146,12 @@ struct VehicleSheet: View {
                 .autocorrectionDisabled()
                 .keyboardType(.asciiCapable)
                 .submitLabel(.go)
+                .focused($vinFocused)
                 .onSubmit {
-                    if vehicle.canLookUp, vehicle.vinCheck == .valid { Task { await vehicle.lookUp() } }
+                    if vehicle.canLookUp, vehicle.vinCheck == .valid { start { await vehicle.lookUp() } }
                 }
+                .accessibilityLabel("VIN")
+                .accessibilityValue(VehicleStyle.spelled(vehicle.vinText))
                 .accessibilityIdentifier("vehicle.vinField")
             Text("\(vehicle.vinText.count) of 17 characters")
                 .font(.caption)
@@ -177,6 +185,7 @@ struct VehicleSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
+            .accessibilityLabel("Use suggested VIN \(VehicleStyle.spelled(suggested))")
             .accessibilityIdentifier("vehicle.suggestedVIN")
         }
     }
@@ -186,17 +195,11 @@ struct VehicleSheet: View {
     @ViewBuilder
     private var actions: some View {
         if vehicle.phase == .checking {
-            HStack(spacing: 12) {
-                ProgressView()
-                Text("Checking with NHTSA\u{2026}").font(.subheadline)
-                Spacer(minLength: 0)
-                Button("Cancel") { vehicle.cancel() }
-                    .accessibilityIdentifier("vehicle.cancel")
-            }
+            checkingRow
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    Task { await vehicle.lookUp() }
+                    start { await vehicle.lookUp() }
                 } label: {
                     Text(vehicle.vinCheck == .valid ? "Look up" : "Save VIN only")
                         .frame(maxWidth: .infinity)
@@ -207,7 +210,7 @@ struct VehicleSheet: View {
 
                 if vehicle.showsOverride {
                     Button {
-                        Task { await vehicle.lookUp(overrideCheck: true) }
+                        start { await vehicle.lookUp(overrideCheck: true) }
                     } label: {
                         Text("Look up anyway").frame(maxWidth: .infinity)
                     }
@@ -219,6 +222,22 @@ struct VehicleSheet: View {
         }
     }
 
+    /// Side by side normally; stacked at accessibility sizes so nothing truncates.
+    private var checkingRow: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            ProgressView()
+            Text("Checking with NHTSA\u{2026}")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Button("Cancel") { vehicle.cancel() }
+                .accessibilityIdentifier("vehicle.cancel")
+        }
+    }
+
     /// Retry works on the VIN last tried. When the field was edited since, it is hidden (it would retry
     /// the earlier VIN) and a note says what to do instead.
     @ViewBuilder
@@ -226,7 +245,7 @@ struct VehicleSheet: View {
         if vehicle.canRetry {
             if vehicle.retryTargetsTypedVIN {
                 Button {
-                    Task { await vehicle.retry() }
+                    start { await vehicle.retry() }
                 } label: {
                     Label("Retry", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                 }
@@ -268,13 +287,21 @@ struct VehicleSheet: View {
                     Text("These values are NHTSA's best guess and may be wrong.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    let nhtsaText = info.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !nhtsaText.isEmpty, !vehicle.isUnverifiedCurrent {
+                        // The warning banner carries this text while the decode matches the field.
+                        Text("NHTSA says: \(nhtsaText)")
+                            .font(.footnote)
+                            .foregroundStyle(VehicleStyle.warningText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 fact("Year", info.modelYear)
                 fact("Make", info.make)
                 fact("Model", info.model)
                 fact("Trim", info.trim)
                 fact("Engine", info.engine)
-                fact("VIN", info.vin, monospaced: true)
+                fact("VIN", info.vin, monospaced: true, spoken: VehicleStyle.spelled(info.vin))
                 if info.vin != vehicle.vinText {
                     Text("This is the vehicle for the VIN looked up earlier, not the one now in the field.")
                         .font(.footnote)
@@ -291,7 +318,7 @@ struct VehicleSheet: View {
     }
 
     @ViewBuilder
-    private func fact(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+    private func fact(_ label: String, _ value: String, monospaced: Bool = false, spoken: String? = nil) -> some View {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
@@ -301,6 +328,7 @@ struct VehicleSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(spoken.map { "\(label) \($0)" } ?? "\(label) \(trimmed)")
         }
     }
 
@@ -333,7 +361,7 @@ struct VehicleSheet: View {
         switch lookup.status {
         case .checked:
             let count = lookup.recalls.count
-            return "Recalls (\(count))"
+            return count == 0 ? "No recalls listed for this name" : "Recalls (\(count))"
         case .noMatch, .notChecked, .needsModelPick:
             return "Recalls"
         }
@@ -359,7 +387,7 @@ struct VehicleSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(candidates, id: \.self) { name in
                     Button {
-                        Task { await vehicle.pickModel(name) }
+                        start { await vehicle.pickModel(name) }
                     } label: {
                         Text(name).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -398,20 +426,28 @@ private struct RecallRow: View {
                     Label("Do Not Drive", systemImage: Severity.red.systemImage)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(Severity.red.onColor)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Severity.red.color, in: Capsule())
+                        .background(Severity.red.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 Text(recall.component.isEmpty ? "Recall" : recall.component)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Campaign \(recall.campaignNumber)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // The disclosure tints its label with the accent colour; recall text stays neutral.
+        .tint(.primary)
         .padding(14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vehicle.recallRow")
     }
 
@@ -437,6 +473,11 @@ private struct RecallRow: View {
 
 /// Severity text colours for the vehicle sheet, readable on the sheet surface in light and dark.
 private enum VehicleStyle {
+    /// "1 H G C M ...": one character at a time, so VoiceOver does not read a VIN as a word.
+    static func spelled(_ vin: String) -> String {
+        vin.map(String.init).joined(separator: " ")
+    }
+
     static var warningText: Color {
         SRGB.adaptive(light: Severity.yellow.textRGB(dark: false), dark: Severity.yellow.textRGB(dark: true))
     }

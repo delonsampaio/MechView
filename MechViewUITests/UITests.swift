@@ -249,7 +249,7 @@ final class UITests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(identifier: "vehicle.recallRow")
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(rows.count, 2, "The fixture lists two recalls")
-        scrollUntil(app, rows.element(boundBy: 1).isHittable)
+        scrollUntil(app, rows.element(boundBy: 1).frame.maxY < app.frame.maxY - 40)
         capture("vehicle-recalls")
     }
 
