@@ -114,6 +114,10 @@ public struct RecallLookup: Codable, Sendable, Equatable {
 
 /// Everything stored in a run's `vehicle.json`: the VIN as entered (saved first, before any network
 /// call), the decode if there is one, and the recall lookup if there is one.
+///
+/// `vehicle.json` is DURABLE (schemaVersion 1): files written by this build must keep decoding in later
+/// builds. Its key names and the `RecallLookup.Status` encoding are pinned by exact-string tests in
+/// `VehicleModelsTests`; renaming a property or case needs a schemaVersion bump and a migration.
 public struct VehicleRecord: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var enteredVIN: String
