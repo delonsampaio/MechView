@@ -217,3 +217,39 @@ Report findings ordered by severity (must-fix vs suggestion), citing file and li
 
 Mark any claim about Apple behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
 ```
+
+---
+
+## Prompt 7 — Synthetic validation clips [FOR GEMINI APP (Veo video generation), NOT VS Code]
+Model: pick the best Veo video model your Pro plan offers (a "Fast" variant is fine for first tries). Generate each SEGMENT as its own video (~8 s each); Claude stitches segments with ffmpeg. Use every segment's text exactly; the spoken line is the ground truth.
+
+Common rules to paste at the top of EVERY segment: "Handheld phone-camera footage, as if a mechanic is walking around a car narrating while filming. Realistic, slightly shaky, natural lighting for the setting. The mechanic's voice is heard from behind the camera (never seen speaking). The spoken line must be heard clearly and exactly as written. No on-screen text, captions, subtitles, watermarks or music. No gauges that need to be readable; the numbers are only spoken."
+
+### Clip 1 — portrait, quiet, clear measurements (9:16, quiet garage)
+1a: "Vertical 9:16. Quiet, clean garage bay, silver sedan on a lift. Camera moves slowly to the front-left wheel with the caliper and brake pad visible between the spokes. Voice says calmly: 'Front left brake pads, two millimeters. That is a safety item, they are done.'"
+1b: "Vertical 9:16. Same quiet garage. Camera lowers to the front-left tire tread, close and steady. Voice says: 'Front left tire tread, eight thirty-seconds. That one is fine.'"
+1c: "Vertical 9:16. Same quiet garage. Camera shows the open hood, battery in the corner with a small tester clamped on. Voice says: 'Battery is eleven point six volts, weak. Recommend replacing it soon.'"
+
+### Clip 2 — portrait, noisy shop, mumbled narration (9:16)
+2a: "Vertical 9:16. Busy loud auto shop: impact wrench noise, air compressor, radio in the background, other mechanics talking, echo. Camera pans to a rear wheel with a visibly oil-wet brake backing area. Voice is hurried and slightly mumbled, partly masked by the noise: 'Rear right... uh, leaking, looks like the axle seal, oil on the brake.'"
+2b: "Vertical 9:16. Same loud shop. Camera shows a front tire with a bulge on the sidewall. Voice mumbles over the noise: 'Front right tire, sidewall bulge, that one's not safe, needs a tire.'"
+
+### Clip 3 — landscape, fast pan, small target (16:9)
+3a: "Horizontal 16:9. Outdoor driveway, bright daylight. A fast sweeping handheld pan along the underside of a pickup truck seen from low, ending on a small cracked rubber suspension bushing near the control arm. Voice says quickly: 'Control arm bushing, front left, cracked, you can see it right there.'"
+3b: "Horizontal 16:9. Same driveway. Quick pan across the engine bay to a small coolant hose with a visible white crusty leak spot at a clamp. Voice says quickly: 'Upper radiator hose, leak at the clamp, wet and crusty.'"
+
+### Clip 4 — mixed: DTC, qualitative finding, green-only item (use 4 segments, 9:16, ordinary garage)
+4a: "Vertical 9:16. Ordinary garage. Camera shows a car dashboard with the check engine light on. Voice says: 'Check engine light is on. Code is P zero three zero one, cylinder one misfire.'"
+4b: "Vertical 9:16. Same garage. Camera shows an engine bay from above, rubber drive belt visible with slight fraying. Voice says: 'Serpentine belt has some cracking. Not urgent but keep an eye on it.'"
+4c: "Vertical 9:16. Same garage. Camera shows a clean windshield wiper and then headlights switched on. Voice says: 'Wipers and headlights all good, nothing to report.'"
+4d: "Vertical 9:16. Same garage. Camera shows the rear brake rotor and pad, looking healthy. Voice says: 'Rear brake pads, seven millimeters, fine.'"
+
+### Clip 5 — zero defect, low light (9:16)
+5a: "Vertical 9:16. Dim garage at night lit only by one weak work light and the phone light, grainy, low contrast. Camera slowly sweeps along a car's side, wheels and body, nothing visibly wrong. Voice says quietly: 'Everything looks fine here. Tires fine, brakes fine, no issues.'"
+
+## Ground truth (for scoring, Claude only; do not give to the app)
+1: Red safety brake pad front left 2 mm; Green tire tread front left 8/32; Yellow-or-Red battery 11.6 V (Yellow reliability expected; weak, replace soon).
+2: Red or Yellow axle seal leak rear right (oil on brake = safety, Red expected); Red safety tire sidewall bulge front right.
+3: Yellow reliability control-arm bushing cracked (front left); Yellow/Red hose leak at clamp. Small targets: arrow must land on the bushing / clamp.
+4: DTC P0301 (Yellow/Red reliability); belt cracking qualitative Yellow; wipers+headlights Green only; rear pads 7 mm Green.
+5: No findings, or only greens the mechanic named (tires, brakes). Anything else is invented.
