@@ -5,28 +5,28 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 ## Process gates
 - [x] Gate 1 — repo + docs scaffold (2026-12-18)
 - [x] Gate 2 — Gemini research (Prompt 1) + VS Code spec review (Prompt 2) folded into `docs/SPEC.md` (2026-12-18)
-- [ ] Gate 3 — implementation plan approved
+- [x] Gate 3 — implementation plan approved (2026-12-18)
 - [ ] Gate 4 — build (review pauses after Steps A, B, C)
 
 ## Milestone 1 — Local POC (current)
 **Step A — skeleton + pure logic**
-- [ ] Hand-written folder-synced `MechView.xcodeproj` + `MechViewKit` package (iOS 18 / macOS 15), Swift 6 mode
-- [ ] Models: `Finding`, `Severity`, `Category`, `RunState`, `Pass2Result`
-- [ ] `NormalizedBox` → pixel rect (y before x), `ArrowGeometry`, `FindingSorter`
-- [ ] `swift test` green on macOS
+- [x] Hand-written folder-synced `MechView.xcodeproj` + `MechViewKit` package (iOS 18 / macOS 15), Swift 6 mode
+- [x] Models: `Finding`, `Severity`, `Category`, `RunState`, `Pass2Result`
+- [x] `NormalizedBox` → pixel rect (y before x), `ArrowGeometry`, `FindingSorter`
+- [x] `swift test` green on macOS
 
 **Step B — Gemini service**
-- [ ] `Secrets.xcconfig` loading + `Secrets.example.xcconfig`
-- [ ] `GeminiClient` protocol + REST implementation (upload, poll, generate), retry/backoff; request config model has an optional, default-empty `tools` hook (M4 seam; no File Search code)
-- [ ] `GeminiVideoService` + `UploadPolicy` (47 h staleness rule), `RequestAuthorizer`, raw response returned with every call
-- [ ] Pass 1 (video part, then text) and Pass 2 (text, then image) with validation
-- [ ] `ReportPipeline` actor: `state.json` resume, revision folders per Pass 1 run, atomic writes, upload record saved before polling, client-assigned finding IDs, one active task per run, `InspectionReport` wrapper
-- [ ] Video save-before-network, 1280x720 export, frame extraction with zero tolerance + preferred track transform
+- [x] `Secrets.xcconfig` loading + `Secrets.example.xcconfig`
+- [x] `GeminiClient` protocol + REST implementation (upload, poll, generate), retry/backoff; request config model has an optional, default-empty `tools` hook (M4 seam; no File Search code)
+- [x] `GeminiVideoService` + `UploadPolicy` (47 h staleness rule), `RequestAuthorizer`, raw response returned with every call
+- [x] Pass 1 (video part, then text) and Pass 2 (text, then image) with validation
+- [x] `ReportPipeline` actor: `state.json` resume, revision folders per Pass 1 run, atomic writes, upload record saved before polling, client-assigned finding IDs, one active task per run, `InspectionReport` wrapper
+- [x] Video save-before-network, 1280x720 export, frame extraction with zero tolerance + preferred track transform
 
 **Step C — report + playground**
-- [ ] Annotated frame rendering via `UIGraphicsImageRenderer`
-- [ ] Home / Processing / Report screens
-- [ ] Prompt Playground (hidden): edit instruction, model, fps, thinking, temperature; rerun on cached upload
+- [x] Annotated frame rendering via `UIGraphicsImageRenderer`
+- [x] Home / Processing / Report screens
+- [x] Prompt Playground (hidden): edit instruction, model, fps, thinking, temperature; rerun on cached upload
 - [ ] Validation matrix run (5 clips, see SPEC §12) and results recorded
 
 ## Milestone 2 — Data enrichment & export (NOT started)

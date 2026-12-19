@@ -174,3 +174,46 @@ Report findings ordered by severity (must-fix vs suggestion), citing file and li
 
 Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
 ```
+
+---
+
+## Pause C — Prompt 6 `[FOR VS CODE GEMINI]` — review of Tasks 12-14 (renderer, screens, Playground, UI tests)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Neon (routine UI and code review; Carbon if you want the deepest pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the user-facing part of the app against the specification @docs/SPEC.md (sections 9 and 10) and the rules in @CLAUDE.md. Real-run results are in @docs/VALIDATION.md.
+
+Arrow drawing:
+@MechView/Media/AnnotatedImageRenderer.swift
+@MechViewTests/AnnotatedImageRendererTests.swift
+Screens and view models:
+@MechView/Screens/HomeView.swift
+@MechView/Screens/ProcessingView.swift
+@MechView/Screens/ReportView.swift
+@MechView/Screens/RootView.swift
+@MechView/Screens/SeverityStyle.swift
+@MechView/Screens/RunViewModels.swift
+@MechView/Screens/PlaygroundView.swift
+@MechView/Screens/PlaygroundViewModel.swift
+@MechView/App/AppEnvironment.swift
+@MechView/App/PlaygroundConfigStore.swift
+Tests:
+@MechViewTests/ViewModelTests.swift
+@MechViewTests/PlaygroundTests.swift
+@MechViewUITests/UITests.swift
+Debug-only fixtures:
+@MechView/App/UITestFixtures.swift
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Arrow readability and correctness: can an arrow cover the defect, point at the wrong place, be hard to see on bright or dark frames, be clipped at an image edge, or be drawn with the wrong coordinate order or scale?
+2. Report clarity for a customer reading it: wording, order, colors and contrast (including dark mode and large Dynamic Type), what a mechanic would find confusing or alarmist, the empty state, the "some arrows could not be placed" state.
+3. Import and processing flow problems: temp video files that could be left behind, a run that could look stuck, a screen that could show the wrong state, double taps, the screen locking during a long upload.
+4. Playground problems: settings that could produce an invalid request, settings saved but not applied, anything that could display or store the API key.
+5. Swift 6 strict-concurrency or main-actor problems in the view models.
+6. Tests that could not fail, or important cases they miss (including accessibility identifiers the UI tests depend on).
+7. Release safety: any debug-only fixture code or launch argument that could be reachable in a Release build.
+8. Deviations from the spec or from CLAUDE.md.
+
+Mark any claim about Apple behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
+```
