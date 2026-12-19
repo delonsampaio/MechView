@@ -177,7 +177,7 @@ Stored in `MechViewKit/Prompts/DefaultSystemInstruction.swift` and shown in the 
 >
 > Category: `safety` (brakes, tires, steering, suspension, lights, anything affecting control or visibility), `reliability` (battery, belts, hoses, fluids that risk breakdown), `maintenance` (routine service items, wear within limits).
 >
-> Sort findings red, then yellow, then green; within each severity sort safety, then reliability, then maintenance. Include green findings only when the mechanic explicitly mentions the item as good or fine. If the video contains no inspection findings, return `{"findings": []}`.
+> Sort findings red, then yellow, then green; within each severity sort safety, then reliability, then maintenance. Include green findings only when the mechanic explicitly says an item is good or fine, speaks a measurement for a threshold item above that lands in the green range, or narrates a cosmetic item (the exception above). If the video contains no inspection findings, return `{"findings": []}`.
 
 The client sorts again with `FindingSorter` (deterministic; ties break by `timestamp_seconds`, then by the model's original order), so the model's sort is a convenience, not something we depend on.
 

@@ -88,7 +88,7 @@ struct LiveSmokeTests {
 
         let state = try await store.state(for: run)
         if state.stage == .failed {
-            print("LIVE failed at \(state.failedStage?.rawValue ?? "?"): \(state.failureMessage ?? "")")
+            print(LiveSmoke.scrub("LIVE failed at \(state.failedStage?.rawValue ?? "?"): \(state.failureMessage ?? "")", key: key))
         }
         #expect(state.stage == .rendered)
 

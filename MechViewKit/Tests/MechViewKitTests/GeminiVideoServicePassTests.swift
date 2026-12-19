@@ -577,6 +577,37 @@ private func rawFinding(
         #expect(try await f.store.state(for: f.run).stage == .uploaded)
     }
 
+    /// Task 17 B3: an error that is not a `GeminiError` can carry anything (a URL with `?key=`); the text
+    /// written to `pass2/<id>.json` and returned in the outcome must be redacted.
+    @Test func pass2NonGeminiErrorTextIsRedactedOnDiskAndInTheOutcome() async throws {
+        struct Leaky: LocalizedError {
+            var errorDescription: String? { "request to https://x.test/up?key=AIzaSyFAKEKEY1234567890 failed, Bearer abc.DEF-123" }
+        }
+        let f = try await Fixture()
+        let client = ScriptedClient(reply: { _ in throw Leaky() })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: FakeFrames(failing: []))
+
+        let message = try #require(outcomes[0].errorMessage)
+        #expect(!message.contains("AIzaSyFAKEKEY1234567890"))
+        #expect(!message.contains("abc.DEF-123"))
+        #expect(message.contains("***"))
+        let raw = try #require(try await f.store.read(.pass2(f.revision, "f1"), run: f.run))
+        let onDisk = String(decoding: raw, as: UTF8.self)
+        #expect(!onDisk.contains("AIzaSyFAKEKEY1234567890"))
+        #expect(!onDisk.contains("abc.DEF-123"))
+        #expect(try await f.pass2File("f1")?["error"] as? String == message)
+    }
+
+    /// A `GeminiError` keeps its own (already key-free) text.
+    @Test func pass2GeminiErrorTextIsKeptAsIs() async throws {
+        let f = try await Fixture()
+        let client = ScriptedClient(reply: { _ in throw GeminiError.timedOut })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: FakeFrames(failing: []))
+        #expect(outcomes[0].errorMessage == GeminiError.timedOut.errorDescription)
+    }
+
     @Test func pass2SkipsOnlyCleanlyCompletedResults() async throws {
         let f = try await Fixture()
         func put(_ id: String, _ json: String) async throws {
