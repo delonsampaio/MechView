@@ -55,8 +55,10 @@ struct VehicleReportCard: View {
                 .font(.system(.footnote, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("VIN \(VehicleStyle.spelled(info.vin))")
-            if let line = recallLine {
+            if let line = vehicle.recallsCardLine {
                 Text(line).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("report.vehicleRecallLine")
             }
         } else if let vin = vehicle.savedVIN {
             Text("VIN \(vin)")
@@ -67,18 +69,6 @@ struct VehicleReportCard: View {
             Text("Add the VIN to see the decoded vehicle and its model-level recalls.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private var recallLine: String? {
-        guard let lookup = vehicle.record?.recalls else { return nil }
-        switch lookup.status {
-        case .checked:
-            let count = lookup.recalls.count
-            return count == 0 ? "No recalls listed for this model year" : "\(count) model-level recall\(count == 1 ? "" : "s") listed"
-        case .noMatch: return "No recall records under this model name"
-        case .notChecked(let reason): return "Recalls not checked (\(reason))"
-        case .needsModelPick: return "Pick a model name to check recalls"
         }
     }
 
@@ -334,49 +324,44 @@ struct VehicleSheet: View {
 
     // MARK: Recalls
 
+    /// Shown for every decode: with a lookup, or "Recalls not checked" when none was saved.
     @ViewBuilder
     private var recallsSection: some View {
-        if vehicle.record?.vehicle != nil, let lookup = vehicle.record?.recalls {
+        if let header = vehicle.recallsHeader, vehicle.record?.recalls != nil || vehicle.recallsNote != nil {
+            let status = vehicle.record?.recalls?.status
             VStack(alignment: .leading, spacing: 10) {
-                Text(recallsTitle(lookup))
+                Text(header)
                     .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("vehicle.recallsHeader")
                 if let note = vehicle.recallsNote {
-                    Label(note, systemImage: noteIcon(lookup.status))
+                    Label(note, systemImage: noteIcon(status))
                         .font(.subheadline)
-                        .foregroundStyle(isNotChecked(lookup.status) ? AnyShapeStyle(VehicleStyle.warningText) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(isNotChecked(status) ? AnyShapeStyle(VehicleStyle.warningText) : AnyShapeStyle(.secondary))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("vehicle.recallsNote")
                 }
                 modelPicker
-                ForEach(Array(lookup.recalls.enumerated()), id: \.offset) { _, recall in
+                ForEach(Array((vehicle.record?.recalls?.recalls ?? []).enumerated()), id: \.offset) { _, recall in
                     RecallRow(recall: recall)
                 }
             }
         }
     }
 
-    private func recallsTitle(_ lookup: RecallLookup) -> String {
-        switch lookup.status {
-        case .checked:
-            let count = lookup.recalls.count
-            return count == 0 ? "No recalls listed for this name" : "Recalls (\(count))"
-        case .noMatch, .notChecked, .needsModelPick:
-            return "Recalls"
-        }
-    }
-
-    private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
+    /// `nil` (no lookup saved) counts as not checked.
+    private func isNotChecked(_ status: RecallLookup.Status?) -> Bool {
+        guard let status else { return true }
         if case .notChecked = status { return true }
         return false
     }
 
-    private func noteIcon(_ status: RecallLookup.Status) -> String {
+    private func noteIcon(_ status: RecallLookup.Status?) -> String {
         switch status {
-        case .notChecked: "wifi.exclamationmark"
-        case .needsModelPick: "list.bullet"
-        case .checked, .noMatch: "info.circle"
+        case .notChecked?, nil: "wifi.exclamationmark"
+        case .needsModelPick?: "list.bullet"
+        case .checked?, .noMatch?: "info.circle"
         }
     }
 
@@ -393,6 +378,18 @@ struct VehicleSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(vehicle.phase == .checking)
+                }
+                if let decoded = vehicle.decodedModelName {
+                    // Under the decoded name NHTSA finding nothing reads as "no match", never zero recalls.
+                    Button {
+                        start { await vehicle.useDecodedModelName() }
+                    } label: {
+                        Text("None of these (look up as \(decoded))")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(vehicle.phase == .checking)
+                    .accessibilityIdentifier("vehicle.modelPickerNone")
                 }
             }
             .accessibilityElement(children: .contain)
