@@ -12,6 +12,12 @@ struct ProcessingView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
+                if let hint = model.keepOpenHint {
+                    Text(hint)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("processing.keepOpenHint")
+                }
                 if let message = model.failureMessage {
                     failureCard(message)
                 }

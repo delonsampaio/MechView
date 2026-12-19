@@ -331,6 +331,53 @@ struct ViewModelTests {
         #expect(model.counts.allSatisfy { $0.count == 0 })
     }
 
+    @Test func droppedFindingsAreCountedFromPass1JSONAndNoted() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .rendered; $0.revision = 1 }
+        let entries = [ReportFinding(finding: finding("f1", .red), hasArrow: true)]
+        try await rig.writeReport(report(state.id, entries), revision: 1, run: state.id)
+        // The raw reply is not valid JSON on purpose: only `dropped` may be read.
+        let pass1 = #"{"rawResponse":"{ not json","findings":[],"dropped":[{"index":1,"reason":"bad"},{"index":3,"reason":"worse"}]}"#
+        try await rig.store.write(Data(pass1.utf8), .pass1(1), run: state.id)
+        let pipeline = FakePipeline()
+        await pipeline.setReport(.success(report(state.id, entries)))
+        let model = ReportViewModel(runID: state.id, store: rig.store, pipeline: pipeline)
+
+        await model.load()
+
+        #expect(model.droppedCount == 2)
+        #expect(model.droppedNote == "2 findings couldn't be read from the video.")
+
+        // One entry reads in the singular.
+        let one = #"{"rawResponse":"x","findings":[],"dropped":[{"index":0,"reason":"bad"}]}"#
+        try await rig.store.write(Data(one.utf8), .pass1(1), run: state.id)
+        await model.load()
+        #expect(model.droppedNote == "1 finding couldn't be read from the video.")
+    }
+
+    @Test func noDroppedFindingsMeansNoNote() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .rendered; $0.revision = 1 }
+        let pipeline = FakePipeline()
+        await pipeline.setReport(.success(report(state.id, [])))
+        let model = ReportViewModel(runID: state.id, store: rig.store, pipeline: pipeline)
+
+        // No pass1.json at all (an older run), then one with an empty or missing `dropped`.
+        await model.load()
+        #expect(model.droppedNote == nil)
+        try await rig.store.write(Data(#"{"rawResponse":"x","findings":[],"dropped":[]}"#.utf8), .pass1(1), run: state.id)
+        await model.load()
+        #expect(model.droppedNote == nil)
+        try await rig.store.write(Data(#"{"rawResponse":"x","findings":[]}"#.utf8), .pass1(1), run: state.id)
+        await model.load()
+        #expect(model.droppedNote == nil)
+        try await rig.store.write(Data("garbage".utf8), .pass1(1), run: state.id)
+        await model.load()
+        #expect(model.droppedNote == nil)
+    }
+
     @Test func reportLoadFailureShowsErrorNotBlank() async throws {
         let rig = Rig()
         defer { rig.cleanUp() }
@@ -546,6 +593,30 @@ struct ViewModelTests {
         #expect(idle2.current)
         model2.screenDisappeared()
         #expect(!idle2.current)
+    }
+
+    @Test func processingShowsTheKeepOpenHintOnlyWhileTheRunIsActive() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        #expect(RunViewModel.keepOpenHint == "Keep MechView open while it uploads.")
+
+        let working = try await rig.makeRun { $0.stage = .uploading }
+        let workingModel = runModel(rig, run: working.id)
+        #expect(workingModel.keepOpenHint == nil, "nothing loaded yet")
+        await workingModel.observe()
+        #expect(workingModel.keepOpenHint == "Keep MechView open while it uploads.")
+
+        let done = try await rig.makeRun { $0.stage = .rendered }
+        let doneModel = runModel(rig, run: done.id)
+        await doneModel.observe()
+        #expect(doneModel.keepOpenHint == nil)
+
+        let failed = try await rig.makeRun {
+            $0.stage = .failed; $0.failedStage = .uploading; $0.failureMessage = "Network lost."
+        }
+        let failedModel = runModel(rig, run: failed.id)
+        await failedModel.observe()
+        #expect(failedModel.keepOpenHint == nil)
     }
 
     @Test func subscribeBeforeReadingStateDoesNotMissUpdates() async throws {

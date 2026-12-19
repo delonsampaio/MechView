@@ -20,12 +20,15 @@ struct ReportView: View {
                     .accessibilityIdentifier("report.error")
             case .loaded:
                 if model.isEmpty {
-                    Text(model.emptyMessage)
-                        .font(.body)
-                        .multilineTextAlignment(.center)
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("report.empty")
+                    VStack(spacing: 12) {
+                        Text(model.emptyMessage)
+                            .font(.body)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("report.empty")
+                        droppedNote
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
                 } else {
                     loadedContent
                 }
@@ -34,6 +37,16 @@ struct ReportView: View {
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
+    }
+
+    @ViewBuilder
+    private var droppedNote: some View {
+        if let note = model.droppedNote {
+            Label(note, systemImage: "info.circle")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("report.droppedNote")
+        }
     }
 
     private var loadedContent: some View {
@@ -45,6 +58,7 @@ struct ReportView: View {
                     .accessibilityIdentifier("report.date")
             }
             CountsHeader(counts: model.counts)
+            droppedNote
             ForEach(model.sections) { section in
                 ForEach(section.cards) { card in
                     FindingCardView(card: card)

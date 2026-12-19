@@ -363,6 +363,11 @@ final class RunViewModel {
     var canOpenReport: Bool { isPartial }
     let partialMessage = "Some arrows couldn't be placed."
 
+    /// Shown while a run is working: the upload fails if the app leaves the foreground (a background
+    /// upload session is out of scope for M1). Hidden once the run is done or has failed.
+    static let keepOpenHint = "Keep MechView open while it uploads."
+    var keepOpenHint: String? { isActive ? Self.keepOpenHint : nil }
+
     var steps: [ProgressStep] {
         let titles = ["Prepare video", "Upload", "Analyze video", "Find defects", "Draw callouts"]
         let failedIndex = stage == .failed ? Self.stepIndex(failedStage: state?.failedStage) : nil
@@ -569,6 +574,17 @@ final class ReportViewModel {
     let emptyMessage = "No issues were reported in this inspection."
     /// When the inspection was recorded (the run's creation), else when the report was made.
     private(set) var inspectionDate: Date?
+    /// Pass 1 findings the app could not read (`dropped` in `pass1.json`). Zero when all were read.
+    private(set) var droppedCount = 0
+
+    /// A factual note for the report, or `nil` when every finding was read.
+    var droppedNote: String? {
+        switch droppedCount {
+        case ..<1: nil
+        case 1: "1 finding couldn't be read from the video."
+        default: "\(droppedCount) findings couldn't be read from the video."
+        }
+    }
 
     /// A loaded report with no findings. Never true while loading or after an error.
     var isEmpty: Bool { phase == .loaded && sections.isEmpty }
@@ -596,11 +612,22 @@ final class ReportViewModel {
             var revision = state?.revision ?? 0
             if let state, let found = await store.latestReportRevision(for: state) { revision = found }
             build(from: report, revision: revision)
+            droppedCount = await Self.droppedCount(in: store, run: runID, revision: revision)
             phase = .loaded
         } catch {
             let text = (error as? LocalizedError)?.errorDescription
             phase = .failed(redactor(text ?? "The report could not be opened."))
         }
+    }
+
+    /// The `dropped` entries of this revision's `pass1.json`, counted without re-decoding the
+    /// model's raw reply (only the `dropped` key is read). Any problem counts as none.
+    private static func droppedCount(in store: any InspectionStore, run: UUID, revision: Int) async -> Int {
+        struct Dropped: Decodable { var dropped: [DroppedFinding]? }
+        guard revision >= 1,
+              let data = try? await store.read(.pass1(revision), run: run),
+              let file = try? JSONDecoder().decode(Dropped.self, from: data) else { return 0 }
+        return file.dropped?.count ?? 0
     }
 
     private func build(from report: InspectionReport, revision: Int) {
