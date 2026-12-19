@@ -5,10 +5,12 @@ import Foundation
 /// `VehicleLookupError` (or `CancellationError`); an empty VIN is refused before any request.
 public protocol VehicleDataProvider: Sendable {
     func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo
-    /// `modelOverride` is only ever a name the user picked from the offered `.needsModelPick` list.
+    /// Direct first under the decoded (vPIC) name; only when that is empty are recall-catalog look-alikes probed
+    /// and the ones with recalls offered as `.needsModelPick`. `modelOverride` is only ever a name the user
+    /// picked from that list. `.checked` always carries at least one recall; an empty answer is `.noMatch`.
     func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup
-    /// "None of these": the recalls under the decoded (vPIC) model name, skipping the catalog. That name is not
-    /// from the recall catalog, so an empty answer is `.noMatch`, never a checked zero.
+    /// "None of these": the recalls under the decoded (vPIC) model name, skipping the catalog. An empty answer
+    /// is `.noMatch`, never a checked zero.
     func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup
 }
 

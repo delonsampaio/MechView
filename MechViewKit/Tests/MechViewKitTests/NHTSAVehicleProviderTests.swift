@@ -8,6 +8,8 @@ private enum Step: Sendable {
     case response(Int, Data)
     case failure(URLError.Code)
     case cancelled
+    /// Cancels the calling task, then answers (so the provider's own cancellation checks are what stop it).
+    case cancelTaskThenRespond(Int, Data)
 }
 
 private actor FakeTransport: HTTPTransport {
@@ -24,6 +26,9 @@ private actor FakeTransport: HTTPTransport {
         switch script.removeFirst() {
         case .failure(let code): throw URLError(code)
         case .cancelled: throw CancellationError()
+        case .cancelTaskThenRespond(let status, let body):
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!)
         case .response(let status, let body):
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
@@ -266,52 +271,212 @@ private func vehicle(year: String = "2011", make: String = "BMW", model: String 
         trusted: trusted, decodedAt: sampleDate)
 }
 
+private let teslaModelY = vehicle(year: "2023", make: "TESLA", model: "Model Y")
+
 private func catalog(_ models: [String]) -> Data {
     let entries = models.map { #"{"modelYear":"2011","make":"BMW","model":"\#($0)"}"# }.joined(separator: ",")
     return Data(#"{"count":\#(models.count),"message":"Results returned successfully","results":[\#(entries)]}"#.utf8)
 }
 
 private let emptyRecalls200 = Data(#"{"Count":0,"Message":"Results returned successfully","results":[]}"#.utf8)
+private let empty400 = Step.response(400, fixture("recalls-nomatch-400.json"))
+
+private func recallsURL(_ make: String, _ model: String, _ year: String) -> String {
+    "https://api.nhtsa.gov/recalls/recallsByVehicle?make=\(make)&model=\(model)&modelYear=\(year)"
+}
+
+private func catalogURL(_ make: String, _ year: String) -> String {
+    "https://api.nhtsa.gov/products/vehicle/models?modelYear=\(year)&make=\(make)&issueType=r"
+}
 
 private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     if case .notChecked = status { return true }
     return false
 }
 
-@Test func recallsFlowUsesCatalogThenRecallsByVehicle() async throws {
-    let (p, transport) = provider([
-        .response(200, catalog(["128I", "X3", "X5"])),
-        .response(200, fixture("recalls-bmw-x3-2011.json")),
-    ])
-    let lookup = try await p.recalls(for: vehicle(model: "x3"))
-    let urls = await transport.urls.map(\.absoluteString)
-    #expect(urls == [
-        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=BMW&issueType=r",
-        "https://api.nhtsa.gov/recalls/recallsByVehicle?make=BMW&model=X3&modelYear=2011",
-    ])
+// MARK: Direct first
+
+@Test func teslaModelYDirectHitIsCheckedWithOneRequest() async throws {
+    // Real capture: recallsByVehicle under the plain vPIC name "Model Y" has 17 recalls; no catalog call.
+    let (p, transport) = provider([.response(200, fixture("recalls-tesla-model-y-2023.json"))])
+    let lookup = try await p.recalls(for: teslaModelY)
+    #expect(await transport.urls.map(\.absoluteString) == [recallsURL("TESLA", "Model%20Y", "2023")])
     #expect(lookup.status == .checked)
-    #expect(lookup.recalls.count == 4)
-    #expect(lookup.queriedMake == "BMW")
-    #expect(lookup.queriedModel == "X3")
-    #expect(lookup.queriedYear == "2011")
+    #expect(lookup.recalls.count == 17)
+    #expect(lookup.queriedModel == "Model Y")
+    #expect(lookup.queriedMake == "TESLA")
+    #expect(lookup.queriedYear == "2023")
     #expect(lookup.fetchedAt == sampleDate)
 }
 
-@Test func plusAndSpacesInNamesArePercentEncoded() async throws {
+@Test func directCallSendsTheVPICSpelling() async throws {
+    let (p, transport) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let lookup = try await p.recalls(for: vehicle(model: " x3 "))
+    #expect(await transport.urls.map(\.absoluteString) == [recallsURL("BMW", "x3", "2011")])
+    #expect(lookup.status == .checked)
+    #expect(lookup.recalls.count == 4)
+    #expect(lookup.queriedModel == "x3")
+}
+
+@Test func teslaLookAlikesThatAllComeBackEmptyAreNoMatch() async throws {
+    // Real captures: the direct name is 400-empty here (scripted), and all four catalog look-alikes answer
+    // 400-empty: never a picker of dead names, never a checked zero.
     let (p, transport) = provider([
-        .response(200, catalog([])),
-        .response(400, fixture("recalls-nomatch-400.json")),
+        empty400, .response(200, fixture("models-tesla-2023.json")), empty400, empty400, empty400, empty400,
     ])
+    let lookup = try await p.recalls(for: teslaModelY)
+    #expect(lookup.status == .noMatch)
+    #expect(lookup.recalls.isEmpty)
+    #expect(lookup.queriedModel == "Model Y")
+    #expect(await transport.urls.map(\.absoluteString) == [
+        recallsURL("TESLA", "Model%20Y", "2023"),
+        catalogURL("TESLA", "2023"),
+        recallsURL("TESLA", "MODEL%20Y%20%28All%20Variants%29", "2023"),
+        recallsURL("TESLA", "MODEL%20Y%20RWD%20EARLY%20RELEASE", "2023"),
+        recallsURL("TESLA", "MODEL%20Y%20RWD%20LATER%20RELEASE", "2023"),
+        recallsURL("TESLA", "MODEL%20Y%20%28ALL%20VARIANTS%29%20LATER%20RELEASE", "2023"),
+    ])
+}
+
+@Test func probedLookAlikesWithRecallsAreTheOnlyPickerNames() async throws {
+    // "328": direct empty; catalog look-alikes 328I (empty) and 328I XDRIVE (recalls), most similar first.
+    let (p, transport) = provider([
+        empty400, .response(200, fixture("models-bmw-2011.json")),
+        empty400, .response(200, fixture("recalls-bmw-x3-2011.json")),
+    ])
+    let lookup = try await p.recalls(for: vehicle(model: "328"))
+    #expect(lookup.status == .needsModelPick(candidates: ["328I XDRIVE"]))  // one is still never auto-picked
+    #expect(lookup.recalls.isEmpty)
+    #expect(lookup.queriedModel == "328")
+    #expect(await transport.urls.map(\.absoluteString) == [
+        recallsURL("BMW", "328", "2011"), catalogURL("BMW", "2011"),
+        recallsURL("BMW", "328I", "2011"), recallsURL("BMW", "328I%20XDRIVE", "2011"),
+    ])
+
+    // Both with recalls: both offered, most similar first.
+    let (p2, _) = provider([
+        empty400, .response(200, fixture("models-bmw-2011.json")),
+        .response(200, fixture("recalls-legacy-conequence.json")), .response(200, fixture("recalls-bmw-x3-2011.json")),
+    ])
+    #expect(try await p2.recalls(for: vehicle(model: "328")).status == .needsModelPick(candidates: ["328I", "328I XDRIVE"]))
+}
+
+@Test func probesAreCappedAtSix() async throws {
+    let names = ["X3 A", "X3 B", "X3 C", "X3 D", "X3 E", "X3 F", "X3 G", "X3 H"]
+    let (p, transport) = provider([empty400, .response(200, catalog(names))] + Array(repeating: empty400, count: 8))
+    let lookup = try await p.recalls(for: vehicle())
+    #expect(lookup.status == .noMatch)
+    let urls = await transport.urls.map(\.absoluteString)
+    #expect(urls.count == 2 + NHTSAVehicleProvider.maxProbes)
+    #expect(NHTSAVehicleProvider.maxProbes == 6)
+    #expect(urls.last == recallsURL("BMW", "X3%20F", "2011"))
+}
+
+@Test func sameNameTriesAndLookAlikeProbesShareTheCapOfSix() async throws {
+    // 2 fold-equal spellings + 6 look-alikes: exactly 6 extra requests (2 same-name tries, then 4 probes).
+    let names = ["X-3", "X 3", "X3 A", "X3 B", "X3 C", "X3 D", "X3 E", "X3 F"]
+    let (p, transport) = provider([empty400, .response(200, catalog(names))] + Array(repeating: empty400, count: 8))
+    #expect(try await p.recalls(for: vehicle()).status == .noMatch)
+    let urls = await transport.urls.map(\.absoluteString)
+    #expect(urls.count == 2 + 6)
+    #expect(Array(urls.dropFirst(2)) == [
+        recallsURL("BMW", "X-3", "2011"), recallsURL("BMW", "X%203", "2011"), recallsURL("BMW", "X3%20A", "2011"),
+        recallsURL("BMW", "X3%20B", "2011"), recallsURL("BMW", "X3%20C", "2011"), recallsURL("BMW", "X3%20D", "2011"),
+    ])
+}
+
+@Test func foldEqualCatalogNameIsTriedAutomatically() async throws {
+    let (p, transport) = provider([
+        empty400, .response(200, catalog(["F150 RAPTOR", "F150"])), .response(200, fixture("recalls-bmw-x3-2011.json")),
+    ])
+    let lookup = try await p.recalls(for: vehicle(year: "2011", make: "FORD", model: "F-150"))
+    #expect(lookup.status == .checked)
+    #expect(lookup.recalls.count == 4)
+    #expect(lookup.queriedModel == "F150")
+    #expect(await transport.urls.map(\.absoluteString) == [
+        recallsURL("FORD", "F-150", "2011"), catalogURL("FORD", "2011"), recallsURL("FORD", "F150", "2011"),
+    ])
+
+    // A case-only difference is not sent again (NHTSA is case-insensitive).
+    let (p2, transport2) = provider([empty400, .response(200, catalog(["X3"]))])
+    #expect(try await p2.recalls(for: vehicle()).status == .noMatch)
+    #expect(await transport2.urls.count == 2)
+}
+
+@Test func foldEqualNameEmptyFallsThroughToLookAlikes() async throws {
+    let (p, transport) = provider([
+        empty400, .response(200, catalog(["F150", "F150 RAPTOR"])),
+        empty400, .response(200, fixture("recalls-bmw-x3-2011.json")),
+    ])
+    let lookup = try await p.recalls(for: vehicle(make: "FORD", model: "F-150"))
+    #expect(lookup.status == .needsModelPick(candidates: ["F150 RAPTOR"]))
+    #expect(await transport.urls.count == 4)
+}
+
+@Test func hondaAccordWithNoRecallsIsNoMatchNeverZero() async throws {
+    // recallsByVehicle answers a real model with no recalls exactly like an unknown name: 400 + empty.
+    let accord = vehicle(year: "2026", make: "HONDA", model: "Accord")
+    let (p, transport) = provider([empty400, .response(200, catalog(["ACCORD", "CIVIC"]))])
+    let lookup = try await p.recalls(for: accord)
+    #expect(lookup.status == .noMatch)
+    #expect(lookup.recalls.isEmpty)
+    #expect(await transport.urls.count == 2)
+
+    // A 200 with an empty list is the same "no match".
+    let (p2, _) = provider([.response(200, emptyRecalls200), .response(200, catalog([]))])
+    #expect(try await p2.recalls(for: accord).status == .noMatch)
+}
+
+@Test func catalogFailureAfterACleanEmptyDirectCallIsNoMatch() async throws {
+    let html = Data("<html><body>502 Bad Gateway</body></html>".utf8)
+    let shortCatalog = Data(#"{"count":5,"message":"ok","results":[{"modelYear":"2011","make":"BMW","model":"X3 A"}]}"#.utf8)
+    for catalogStep in [Step.failure(.notConnectedToInternet), .failure(.timedOut), .response(503, Data()),
+                        .response(200, html), .response(400, html), .response(200, shortCatalog)] {
+        let (p, transport) = provider([empty400, catalogStep])
+        let lookup = try await p.recalls(for: vehicle())
+        #expect(lookup.status == .noMatch)
+        #expect(await transport.urls.count == 2)  // a truncated catalog is never used for probes
+    }
+    // The catalog's own documented 400-empty reply is an empty catalog: no probes, no match.
+    let (p, transport) = provider([
+        empty400, .response(400, Data(#"{"count":0,"message":"Results returned successfully","results":[]}"#.utf8)),
+    ])
+    #expect(try await p.recalls(for: vehicle()).status == .noMatch)
+    #expect(await transport.urls.count == 2)
+}
+
+@Test func failedProbeStopsProbingAndIsNotCheckedUnlessSomethingWasFound() async throws {
+    let catalogNames = ["X3 A", "X3 B", "X3 C"]
+    // Nothing found before the failure: the lookup is incomplete, so "not checked" (Retry), not "no match".
+    let (p, transport) = provider([empty400, .response(200, catalog(catalogNames)), empty400, .failure(.timedOut)])
+    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "timeout"))
+    #expect(await transport.urls.count == 4)
+
+    // Found before the failure: what was found is offered.
+    let (p2, transport2) = provider([
+        empty400, .response(200, catalog(catalogNames)),
+        .response(200, fixture("recalls-bmw-x3-2011.json")), .response(500, Data()),
+    ])
+    #expect(try await p2.recalls(for: vehicle()).status == .needsModelPick(candidates: ["X3 A"]))
+    #expect(await transport2.urls.count == 4)
+
+    // A failing fold-equal try is "not checked" too.
+    let (p3, _) = provider([empty400, .response(200, catalog(["X-3"])), .failure(.notConnectedToInternet)])
+    #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "offline"))
+}
+
+@Test func plusAndSpacesInNamesArePercentEncoded() async throws {
+    let (p, transport) = provider([empty400, .response(200, catalog([]))])
     _ = try await p.recalls(for: vehicle(make: "SHERMAN + REILLY", model: "X3 xDrive/35i&a=b*"))
     let urls = await transport.urls.map(\.absoluteString)
     #expect(urls == [
-        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=SHERMAN%20%2B%20REILLY&issueType=r",
         "https://api.nhtsa.gov/recalls/recallsByVehicle?make=SHERMAN%20%2B%20REILLY&model=X3%20xDrive%2F35i%26a%3Db%2A&modelYear=2011",
+        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=SHERMAN%20%2B%20REILLY&issueType=r",
     ])
 }
 
 @Test func parsesRecallFieldsAndBoolTypes() async throws {
-    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     let lookup = try await p.recalls(for: vehicle())
     let first = try #require(lookup.recalls.first)
     #expect(first.campaignNumber == "17V683000")
@@ -329,7 +494,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 }
 
 @Test func boolFieldsGivenAsStringsAreAccepted() async throws {
-    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bool-strings.json"))])
+    let (p, _) = provider([.response(200, fixture("recalls-bool-strings.json"))])
     let lookup = try await p.recalls(for: vehicle())
     #expect(lookup.status == .checked)
     let recall = try #require(lookup.recalls.first)
@@ -339,134 +504,59 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 }
 
 @Test func decodesLegacyConequenceKey() async throws {
-    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-legacy-conequence.json"))])
+    let (p, _) = provider([.response(200, fixture("recalls-legacy-conequence.json"))])
     let lookup = try await p.recalls(for: vehicle())
     let recall = try #require(lookup.recalls.first)
     #expect(recall.consequence.hasPrefix("An electrical short can cause the parts within the PCV valve to melt"))
 }
 
-@Test func exactCatalogMatchWithEmptyResultsIsCheckedZero() async throws {
-    let (p, _) = provider([.response(200, catalog(["X3"])), .response(200, emptyRecalls200)])
-    let lookup = try await p.recalls(for: vehicle())
-    #expect(lookup.status == .checked)
-    #expect(lookup.recalls.isEmpty)
-
-    // The documented 400-empty body for a catalog name is still a checked zero.
-    let (p2, _) = provider([.response(200, catalog(["X3"])), .response(400, fixture("recalls-nomatch-400.json"))])
-    let lookup2 = try await p2.recalls(for: vehicle())
-    #expect(lookup2.status == .checked)
-    #expect(lookup2.recalls.isEmpty)
-}
-
-@Test func noCatalogMatchWithRecallsFoundIsChecked() async throws {
-    // The real 2011 BMW recall catalog has no "X3", yet recallsByVehicle has 4 X3 recalls.
-    let (p, transport) = provider([
-        .response(200, fixture("models-bmw-2011.json")),
-        .response(200, fixture("recalls-bmw-x3-2011.json")),
-    ])
-    let lookup = try await p.recalls(for: vehicle(model: "X3"))
-    #expect(lookup.status == .checked)
-    #expect(lookup.recalls.count == 4)
-    #expect(lookup.queriedModel == "X3")
-    #expect(await transport.urls.last?.absoluteString ==
-        "https://api.nhtsa.gov/recalls/recallsByVehicle?make=BMW&model=X3&modelYear=2011")
-}
-
-@Test func noCatalogMatchAnd400EmptyIsNoMatchNotZero() async throws {
-    let (p, _) = provider([
-        .response(200, fixture("models-bmw-2011.json")),
-        .response(400, fixture("recalls-nomatch-400.json")),
-    ])
-    let lookup = try await p.recalls(for: vehicle(model: "X3"))
+@Test func overrideIsOneCallAndEmptyIsNoMatch() async throws {
+    // The override came from the offered list, so it goes straight to recallsByVehicle, no catalog.
+    let (p, transport) = provider([empty400])
+    let lookup = try await p.recalls(for: vehicle(model: "328"), modelOverride: "328I XDRIVE")
     #expect(lookup.status == .noMatch)
     #expect(lookup.recalls.isEmpty)
-
-    // A 200 with an empty list under the vPIC name is the same "no match".
-    let (p2, _) = provider([.response(200, fixture("models-bmw-2011.json")), .response(200, emptyRecalls200)])
-    #expect(try await p2.recalls(for: vehicle(model: "X3")).status == .noMatch)
-}
-
-@Test func emptyCatalogFallsBackToDirectLookup() async throws {
-    let (p, transport) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
-    let lookup = try await p.recalls(for: vehicle())
-    #expect(lookup.status == .checked)
-    #expect(await transport.urls.count == 2)
-
-    // The catalog's own documented 400-empty reply is an empty catalog, not a failure.
-    let (p2, _) = provider([
-        .response(400, Data(#"{"count":0,"message":"Results returned successfully","results":[]}"#.utf8)),
-        .response(400, fixture("recalls-nomatch-400.json")),
-    ])
-    #expect(try await p2.recalls(for: vehicle()).status == .noMatch)
-}
-
-@Test func candidatesNeedModelPickAndNeverEmptyPicker() async throws {
-    let (p, transport) = provider([.response(200, fixture("models-bmw-2011.json"))])
-    let lookup = try await p.recalls(for: vehicle(model: "328"))
-    #expect(lookup.status == .needsModelPick(candidates: ["328I", "328I XDRIVE"]))
-    #expect(lookup.recalls.isEmpty)
-    #expect(await transport.urls.count == 1)  // no recalls call until the user picks
-
-    // No candidates: never an empty picker; falls through to the direct lookup.
-    let (p2, _) = provider([.response(200, fixture("models-bmw-2011.json")), .response(400, fixture("recalls-nomatch-400.json"))])
-    let lookup2 = try await p2.recalls(for: vehicle(model: "Z4"))
-    #expect(lookup2.status == .noMatch)
-}
-
-@Test func overrideSkipsThePicker() async throws {
-    // The override came from the offered catalog list, so it goes straight to recallsByVehicle.
-    let (p, transport) = provider([.response(400, fixture("recalls-nomatch-400.json"))])
-    let lookup = try await p.recalls(for: vehicle(model: "328"), modelOverride: "328I XDRIVE")
-    #expect(lookup.status == .checked)
-    #expect(lookup.recalls.isEmpty)
     #expect(lookup.queriedModel == "328I XDRIVE")
-    #expect(await transport.urls.map(\.absoluteString) ==
-        ["https://api.nhtsa.gov/recalls/recallsByVehicle?make=BMW&model=328I%20XDRIVE&modelYear=2011"])
+    #expect(await transport.urls.map(\.absoluteString) == [recallsURL("BMW", "328I%20XDRIVE", "2011")])
+
+    let (p1, _) = provider([.response(200, emptyRecalls200)])
+    #expect(try await p1.recalls(for: vehicle(model: "328"), modelOverride: "328I").status == .noMatch)
 
     let (p2, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     let lookup2 = try await p2.recalls(for: vehicle(model: "X3 xDrive"), modelOverride: " X3 ")
     #expect(lookup2.status == .checked)
     #expect(lookup2.recalls.count == 4)
     #expect(lookup2.queriedModel == "X3")
+
+    let (p3, _) = provider([.failure(.notConnectedToInternet)])
+    #expect(try await p3.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "offline"))
 }
 
-@Test func offlineMakesNotCheckedNotZero() async throws {
-    // Catalog offline.
-    let (p, _) = provider([.failure(.notConnectedToInternet)])
+@Test func offlineOnTheDirectCallIsNotCheckedWithNoCatalogRequest() async throws {
+    let (p, transport) = provider([.failure(.notConnectedToInternet)])
     let lookup = try await p.recalls(for: vehicle())
-    #expect(isNotChecked(lookup.status))
     #expect(lookup.status == .notChecked(reason: "offline"))
     #expect(lookup.recalls.isEmpty)
+    #expect(await transport.urls.count == 1)
 
-    // Recalls call offline / timed out after a good catalog.
-    let (p2, _) = provider([.response(200, catalog(["X3"])), .failure(.networkConnectionLost)])
-    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "offline"))
-    let (p3, _) = provider([.response(200, catalog(["X3"])), .failure(.timedOut)])
-    #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "timeout"))
+    let (p2, transport2) = provider([.failure(.timedOut)])
+    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "timeout"))
+    #expect(await transport2.urls.count == 1)
 
-    // Server errors, at either step.
-    let (p4, _) = provider([.response(503, Data())])
-    #expect(try await p4.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA unavailable (HTTP 503)"))
-    let (p5, _) = provider([.response(200, catalog(["X3"])), .response(500, Data())])
-    #expect(try await p5.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA unavailable (HTTP 500)"))
+    for status in [404, 429, 500, 503] {
+        let (p3, transport3) = provider([.response(status, Data())])
+        #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA unavailable (HTTP \(status))"))
+        #expect(await transport3.urls.count == 1)
+    }
 }
 
-@Test func htmlErrorBodyIsNotChecked() async throws {
+@Test func htmlOrMalformedDirectReplyIsNotCheckedWithNoCatalogRequest() async throws {
     let html = Data("<html><body>502 Bad Gateway</body></html>".utf8)
-    // Catalog step: HTML with 200 or with an error status.
-    let (p, _) = provider([.response(200, html)])
-    #expect(isNotChecked(try await p.recalls(for: vehicle()).status))
-    let (p1, _) = provider([.response(400, html)])
-    #expect(isNotChecked(try await p1.recalls(for: vehicle()).status))
-    // Recalls step: HTML 200, HTML 400, and a 400 that is JSON but not the empty no-match shape.
-    let (p2, _) = provider([.response(200, catalog([])), .response(200, html)])
-    #expect(isNotChecked(try await p2.recalls(for: vehicle()).status))
-    let (p3, _) = provider([.response(200, catalog([])), .response(400, html)])
-    #expect(isNotChecked(try await p3.recalls(for: vehicle()).status))
-    let (p4, _) = provider([.response(200, catalog([])), .response(400, Data(#"{"message":"bad request"}"#.utf8))])
-    #expect(isNotChecked(try await p4.recalls(for: vehicle()).status))
-    let (p5, _) = provider([.response(200, catalog(["X3"])), .response(400, html)])
-    #expect(isNotChecked(try await p5.recalls(for: vehicle()).status))
+    for step in [Step.response(200, html), .response(400, html), .response(400, Data(#"{"message":"bad request"}"#.utf8))] {
+        let (p, transport) = provider([step])
+        #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+        #expect(await transport.urls.count == 1)
+    }
 }
 
 @Test func emptyMakeOrYearIsNotChecked() async throws {
@@ -477,19 +567,19 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         #expect(await transport.urls.isEmpty)
     }
     // An override fills in a missing model.
-    let (p, _) = provider([.response(200, emptyRecalls200)])
+    let (p, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     #expect(try await p.recalls(for: vehicle(model: ""), modelOverride: "X3").status == .checked)
 }
 
 @Test func untrustedVehicleStillLooksUpWhenYearMakeModelPresent() async throws {
-    let (p, transport) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p, transport) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     let lookup = try await p.recalls(for: vehicle(trusted: false))
     #expect(lookup.status == .checked)
-    #expect(await transport.urls.count == 2)
+    #expect(await transport.urls.count == 1)
 }
 
 @Test func receivedDateParsesDDMMYYYYAndKeepsText() async throws {
-    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     let lookup = try await p.recalls(for: vehicle())
     let first = try #require(lookup.recalls.first)
     #expect(first.reportReceivedDateText == "30/10/2017")
@@ -506,19 +596,52 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 }
 
 @Test func cancellationIsThrownNotMappedToNotChecked() async throws {
-    // A transport that reports cancellation.
+    // A transport that reports cancellation, on the direct call, the catalog and a probe.
     let (p, _) = provider([.cancelled])
     await #expect(throws: CancellationError.self) { try await p.recalls(for: vehicle()) }
-    let (p2, _) = provider([.response(200, catalog(["X3"])), .failure(.cancelled)])
+    let (p1, _) = provider([empty400, .failure(.cancelled)])
+    await #expect(throws: CancellationError.self) { try await p1.recalls(for: vehicle()) }
+    let (p2, _) = provider([empty400, .response(200, catalog(["X3 A"])), .failure(.cancelled)])
     await #expect(throws: CancellationError.self) { try await p2.recalls(for: vehicle()) }
 
     // A cancelled task, even when the transport would have answered.
-    let (p3, _) = provider([.response(200, catalog(["X3"])), .response(200, emptyRecalls200)])
+    let (p3, transport3) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     let task = Task {
         withUnsafeCurrentTask { $0?.cancel() }
         return try await p3.recalls(for: vehicle())
     }
     await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(await transport3.urls.isEmpty)
+}
+
+@Test func cancellationBetweenProbesThrowsAndSendsNoMoreProbes() async throws {
+    // The task is cancelled while the first probe is answered (a clean empty that would otherwise go on).
+    let (p, transport) = provider([
+        empty400, .response(200, fixture("models-tesla-2023.json")),
+        .cancelTaskThenRespond(400, fixture("recalls-nomatch-400.json")), empty400, empty400, empty400,
+    ])
+    let task = Task { try await p.recalls(for: teslaModelY) }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(await transport.urls.count == 3)
+}
+
+@Test func cancellationBeforeTheNextProbeSendsNothingMore() async throws {
+    // Cancelled while the same-name try is answered: the first look-alike probe is never sent.
+    let (p, transport) = provider([
+        empty400, .response(200, catalog(["X-3", "X3 A"])),
+        .cancelTaskThenRespond(400, fixture("recalls-nomatch-400.json")), empty400,
+    ])
+    let task = Task { try await p.recalls(for: vehicle()) }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(await transport.urls.count == 3)
+
+    // Cancelled while the catalog is answered: no probe at all.
+    let (p2, transport2) = provider([
+        empty400, .cancelTaskThenRespond(200, fixture("models-tesla-2023.json")), empty400,
+    ])
+    let task2 = Task { try await p2.recalls(for: teslaModelY) }
+    await #expect(throws: CancellationError.self) { try await task2.value }
+    #expect(await transport2.urls.count == 2)
 }
 
 // MARK: - Fix round 1
@@ -526,19 +649,19 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 @Test func everyNHTSARequestHasA15SecondTimeout() async throws {
     let (p, transport) = provider([.response(200, body())])
     _ = try await p.decode(validVIN)
-    let (p2, transport2) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p2, transport2) = provider([empty400, .response(200, catalog(["X3 A"])), empty400])
     _ = try await p2.recalls(for: vehicle())
     #expect(await transport.timeouts == [15])
-    #expect(await transport2.timeouts == [15, 15])
+    #expect(await transport2.timeouts == [15, 15, 15])
 }
 
 @Test func unicodeMakeAndModelAreUTF8PercentEncoded() async throws {
-    let (p, transport) = provider([.response(200, catalog([])), .response(400, fixture("recalls-nomatch-400.json"))])
+    let (p, transport) = provider([empty400, .response(200, catalog([]))])
     _ = try await p.recalls(for: vehicle(make: "CITROËN", model: "Ü 3 🚗"))
     let urls = await transport.urls.map(\.absoluteString)
     #expect(urls == [
-        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=CITRO%C3%8BN&issueType=r",
         "https://api.nhtsa.gov/recalls/recallsByVehicle?make=CITRO%C3%8BN&model=%C3%9C%203%20%F0%9F%9A%97&modelYear=2011",
+        "https://api.nhtsa.gov/products/vehicle/models?modelYear=2011&make=CITRO%C3%8BN&issueType=r",
     ])
 }
 
@@ -558,16 +681,18 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         #"{"Count":2,"Message":"ok","results":[{"NHTSACampaignNumber":"17V683000"},{"NHTSACampaignNumber":"  "}]}"#,
     ]
     for text in bodies {
-        // Never silently dropped into a false zero, on either path.
-        for catalogModels in [[], ["X3"]] {
-            let (p, _) = provider([.response(200, catalog(catalogModels)), .response(200, Data(text.utf8))])
-            let lookup = try await p.recalls(for: vehicle())
-            #expect(lookup.status == .notChecked(reason: "NHTSA reply unreadable"), "\(text)")
-            #expect(lookup.recalls.isEmpty)
-        }
+        // Never silently dropped into a false zero or a blank recall: on the direct call, an override, and a probe.
+        let (p, _) = provider([.response(200, Data(text.utf8))])
+        let lookup = try await p.recalls(for: vehicle())
+        #expect(lookup.status == .notChecked(reason: "NHTSA reply unreadable"), "\(text)")
+        #expect(lookup.recalls.isEmpty)
+        let (p1, _) = provider([.response(200, Data(text.utf8))])
+        #expect(try await p1.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "NHTSA reply unreadable"))
+        let (p2, _) = provider([empty400, .response(200, catalog(["X3 A"])), .response(200, Data(text.utf8))])
+        #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
     }
     // The real reply still decodes.
-    let (p, _) = provider([.response(200, catalog([])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     #expect(try await p.recalls(for: vehicle()).recalls.count == 4)
 }
 
@@ -576,17 +701,12 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         .appendingPathComponent("Fixtures/nhtsa/recalls-legacy-conequence.json"), encoding: .utf8)
         .replacingOccurrences(of: #""Count":\s*1"#, with: #""Count":7"#, options: .regularExpression)
     #expect(one.contains(#""Count":7"#))
-    let (p, _) = provider([.response(200, catalog([])), .response(200, Data(one.utf8))])
+    let (p, transport) = provider([.response(200, Data(one.utf8))])
     #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
-
-    // Catalog with a larger count than it lists.
-    let shortCatalog = Data(#"{"count":5,"message":"ok","results":[{"modelYear":"2011","make":"BMW","model":"X3"}]}"#.utf8)
-    let (p2, transport2) = provider([.response(200, shortCatalog)])
-    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
-    #expect(await transport2.urls.count == 1)
+    #expect(await transport.urls.count == 1)
 
     // A count that matches is fine.
-    let (p3, _) = provider([.response(200, catalog(["X3"])), .response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let (p3, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
     #expect(try await p3.recalls(for: vehicle()).status == .checked)
 }
 
@@ -598,12 +718,15 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         #expect(try await p.recalls(for: vehicle()).status == .noMatch, "\(countPart)")
         #expect(await transport.urls.count == 2)
     }
-    // A non-zero count with empty results, or no results key, is unreadable in both steps.
+    // A non-zero count with empty results, or no results key, is unreadable: on the direct call that is
+    // "not checked"; as a catalog reply after a clean empty direct call it is "no match" with no probes.
     for bad in [#"{"Count":3,"count":3,"results":[]}"#, #"{"Count":0,"count":0}"#] {
-        let (pCatalog, _) = provider([.response(400, Data(bad.utf8))])
-        #expect(try await pCatalog.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
-        let (pRecalls, _) = provider([.response(200, catalog([])), .response(400, Data(bad.utf8))])
+        let (pRecalls, tRecalls) = provider([.response(400, Data(bad.utf8))])
         #expect(try await pRecalls.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
+        #expect(await tRecalls.urls.count == 1)
+        let (pCatalog, tCatalog) = provider([empty400, .response(400, Data(bad.utf8))])
+        #expect(try await pCatalog.recalls(for: vehicle()).status == .noMatch, "\(bad)")
+        #expect(await tCatalog.urls.count == 2)
     }
 }
 
@@ -622,8 +745,8 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 }
 
 @Test func decodedNameLookupNeverReportsAFalseZero() async throws {
-    // The documented 400 + empty list under a non-catalog name is "no match", never "0 recalls".
-    let (p, _) = provider([.response(400, fixture("recalls-nomatch-400.json"))])
+    // The documented 400 + empty list is "no match", never "0 recalls".
+    let (p, _) = provider([empty400])
     let lookup = try await p.recallsUnderDecodedName(for: vehicle(model: "X3 xDrive"))
     #expect(lookup.status == .noMatch)
     #expect(lookup.recalls.isEmpty)

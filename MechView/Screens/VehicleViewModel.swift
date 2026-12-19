@@ -40,7 +40,7 @@ final class VehicleViewModel {
     @ObservationIgnored private var work: Task<Void, Never>?
     /// How the recalls are asked for, reused when they are retried.
     private enum RecallQuery: Equatable {
-        /// Through the recall catalog (the default after every look-up).
+        /// Direct under the decoded name first, then probed catalog names (the default after every look-up).
         case automatic
         /// Under a catalog model name the user picked from the offered list.
         case picked(String)
@@ -118,31 +118,41 @@ final class VehicleViewModel {
         guard record?.vehicle != nil else { return nil }
         guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked." }
         switch lookup.status {
-        case .checked where lookup.recalls.isEmpty:
-            return "NHTSA lists no recalls for this model year (not confirmed for this specific vehicle). "
-                + "Check the VIN at nhtsa.gov/recalls."
+        case .checked where lookup.recalls.isEmpty, .noMatch:
+            // An empty answer (a checked zero only exists in files from earlier builds) is never "0 recalls".
+            return Self.noRecallsListedNote(lookup)
         case .checked:
             return "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
                 + "Check the VIN at nhtsa.gov/recalls."
-        case .noMatch:
-            return "NHTSA has no recall records under this model name (this can mean none exist or the name "
-                + "differs). Check the VIN at nhtsa.gov/recalls."
         case .notChecked(let reason):
             return "Recalls not checked (\(reason))."
         case .needsModelPick:
-            return "Pick the model name NHTSA uses for this vehicle to check its recalls."
+            return "NHTSA lists nothing under \(decodedModelName ?? "the decoded model name"). These similar names "
+                + "have recalls; pick one only if it is this vehicle."
         }
+    }
+
+    /// NHTSA's empty recall reply, in words: it is the same for a model with no recalls and for a name NHTSA
+    /// does not recognise, so it is never read as "0 recalls".
+    static func noRecallsListedNote(_ lookup: RecallLookup) -> String {
+        "NHTSA lists no recalls for \(queriedName(lookup) ?? "this vehicle"). NHTSA gives the same reply for a "
+            + "model with no recalls and for a name it does not recognise, so check the VIN at nhtsa.gov/recalls."
+    }
+
+    /// "2011 BMW X3" from what the lookup asked for; `nil` when all three are empty.
+    private static func queriedName(_ lookup: RecallLookup) -> String? {
+        let name = [lookup.queriedYear, lookup.queriedMake, lookup.queriedModel]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return name.isEmpty ? nil : name
     }
 
     /// What the recall lookup on hand was asked for ("2011 BMW X3"), marked "(unverified decode)" when
     /// NHTSA could not verify the decode it came from. `nil` without a decode or a lookup.
     var recallsSubject: String? {
         guard let vehicle = record?.vehicle, let lookup = record?.recalls else { return nil }
-        let name = [lookup.queriedYear, lookup.queriedMake, lookup.queriedModel]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        let shown = name.isEmpty ? "this vehicle" : name
+        let shown = Self.queriedName(lookup) ?? "this vehicle"
         return vehicle.trusted ? shown : "\(shown) (unverified decode)"
     }
 
@@ -151,9 +161,9 @@ final class VehicleViewModel {
         guard record?.vehicle != nil else { return nil }
         guard let lookup = record?.recalls, let subject = recallsSubject else { return "Recalls" }
         switch lookup.status {
-        case .checked where lookup.recalls.isEmpty: return "No recalls listed for \(subject)"
-        case .checked: return "Recalls (\(lookup.recalls.count)) for \(subject)"
-        case .noMatch, .notChecked, .needsModelPick: return "Recalls for \(subject)"
+        case .checked where !lookup.recalls.isEmpty: return "Recalls (\(lookup.recalls.count)) for \(subject)"
+        // A checked zero (earlier builds only) reads like `.noMatch`.
+        case .checked, .noMatch, .notChecked, .needsModelPick: return "Recalls for \(subject)"
         }
     }
 
@@ -167,14 +177,14 @@ final class VehicleViewModel {
             .caseInsensitiveCompare(vehicle.model.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
         let named = (vehicle.trusted && sameName) ? nil : recallsSubject
         switch lookup.status {
-        case .checked where lookup.recalls.isEmpty:
-            return named.map { "No recalls listed for \($0)" } ?? "No recalls listed for this model year"
+        case .checked where lookup.recalls.isEmpty, .noMatch:
+            // Always names what was asked (a checked zero only exists in files from earlier builds).
+            return "NHTSA lists no recalls for \(recallsSubject ?? "this vehicle") (same reply as for an unrecognised "
+                + "name); check the VIN at nhtsa.gov/recalls"
         case .checked:
             let count = lookup.recalls.count
             let text = "\(count) model-level recall\(count == 1 ? "" : "s") listed"
             return named.map { "\(text) for \($0)" } ?? text
-        case .noMatch:
-            return named.map { "No recall records under \($0)" } ?? "No recall records under this model name"
         case .notChecked(let reason):
             return "Recalls not checked (\(reason))"
         case .needsModelPick:
@@ -182,14 +192,14 @@ final class VehicleViewModel {
         }
     }
 
-    /// The decoded (vPIC) model name, offered as "None of these" next to the catalog names.
+    /// The decoded (vPIC) model name, offered as "None of these: it's a {name}" next to the catalog names.
     var decodedModelName: String? {
         guard let model = record?.vehicle?.model.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty
         else { return nil }
         return model
     }
 
-    /// The catalog names to choose from when the recalls need a model pick.
+    /// The catalog names to choose from when the recalls need a model pick (each was probed and has recalls).
     var modelCandidates: [String] {
         guard case .needsModelPick(let candidates)? = record?.recalls?.status else { return [] }
         return candidates
@@ -296,7 +306,7 @@ final class VehicleViewModel {
         }
     }
 
-    /// Fetches the recalls under the catalog model name the user chose.
+    /// Fetches the recalls under the catalog model name the user chose. Nothing there is `.noMatch`.
     func pickModel(_ model: String) async {
         guard phase != .checking, record?.vehicle != nil else { return }
         phase = .checking
@@ -306,7 +316,7 @@ final class VehicleViewModel {
     }
 
     /// "None of these": looks the recalls up under the decoded (vPIC) model name instead of a catalog
-    /// name. NHTSA finding nothing there is "no match", never zero recalls.
+    /// name. NHTSA finding nothing there is `.noMatch`, never zero recalls.
     func useDecodedModelName() async {
         guard phase != .checking, decodedModelName != nil else { return }
         phase = .checking

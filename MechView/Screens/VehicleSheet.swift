@@ -384,7 +384,7 @@ struct VehicleSheet: View {
                     Button {
                         start { await vehicle.useDecodedModelName() }
                     } label: {
-                        Text("None of these (look up as \(decoded))")
+                        Text("None of these: it's a \(decoded)")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
