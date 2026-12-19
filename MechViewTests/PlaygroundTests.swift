@@ -61,6 +61,47 @@ private struct ModelListClient: GeminiClient {
     func listModels() async throws -> [String] { try result.get() }
 }
 
+@MainActor
+private final class FakeIdleTimer: IdleTimerControlling {
+    private(set) var values: [Bool] = []
+    func setDisabled(_ disabled: Bool) { values.append(disabled) }
+    func reset() { values = [] }
+}
+
+/// A re-run that waits until the test lets it finish.
+private actor GatedRerunPipeline: PipelineControlling {
+    private var started = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gate: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func start(run: UUID, config: GeminiRunConfig) async {}
+
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {
+        started = true
+        for waiter in startWaiters { waiter.resume() }
+        startWaiters = []
+        if !released { await withCheckedContinuation { gate = $0 } }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        gate?.resume()
+        gate = nil
+    }
+
+    func updates() async -> AsyncStream<RunState> { AsyncStream { $0.finish() } }
+
+    func report(for run: UUID) async throws -> InspectionReport {
+        throw ReportPipelineError.reportNotFound(run)
+    }
+}
+
 /// A temp store, a private `UserDefaults` suite and a recording pipeline.
 @MainActor
 private struct Rig {
@@ -85,8 +126,14 @@ private struct Rig {
     }
 
     @MainActor
-    func model(pipeline custom: (any PipelineControlling)? = nil, client: (any GeminiClient)? = nil) -> PlaygroundViewModel {
-        PlaygroundViewModel(store: store, pipeline: custom ?? pipeline, client: client, configStore: configStore)
+    func model(
+        pipeline custom: (any PipelineControlling)? = nil,
+        client: (any GeminiClient)? = nil,
+        idleTimer: any IdleTimerControlling = FakeIdleTimer()
+    ) -> PlaygroundViewModel {
+        PlaygroundViewModel(
+            store: store, pipeline: custom ?? pipeline, client: client, configStore: configStore,
+            idleTimer: idleTimer)
     }
 
     /// A run with an upload record and a first revision.
@@ -360,6 +407,73 @@ private func finding() -> Finding {
         #expect(model.rerunTask == nil)
         #expect(await rig.pipeline.reruns.isEmpty)
         #expect(rig.configStore.runConfig() == GeminiRunConfig(), "invalid settings are not saved")
+    }
+
+    @Test func failedPass1CallIsShownEvenWithoutAResult() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        let first = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+        let pass1 = Pass1Fixture(rawResponse: "raw", findings: [finding()])
+        try await rig.store.write(try JSONEncoder().encode(pass1), .pass1(first), run: run.id)
+        // r2 failed: a call log with the reason, and no pass1.json.
+        let second = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+        let log = CallLog(
+            method: "POST", path: "/v1beta/models/m:generateContent", redactedHeaders: [:],
+            requestBody: Data(#"{"contents":[]}"#.utf8), statusCode: 500, durationSeconds: 2,
+            errorMessage: "Gemini returned HTTP 500: key=\(testKey)")
+        try await rig.store.write(try JSONEncoder().encode(log), .pass1Call(second), run: run.id)
+
+        let model = rig.model()
+        await model.load()
+        let call = try #require(model.lastCall)
+        #expect(call.revision == second)
+        #expect(call.statusCode == 500)
+        let errorText = try #require(call.errorText)
+        #expect(errorText.contains("HTTP 500"))
+        #expect(!errorText.contains(testKey))
+        #expect(model.lastRevision == first, "the findings shown are still the last good ones")
+        #expect(model.lastFindings?.count == 1)
+
+        // A first Pass 1 that failed has no result at all, but its request is still there.
+        let other = try await rig.seedRun(createdAt: Date(timeIntervalSince1970: 5_000_000_000))
+        let revision = try await rig.store.beginRevision(for: other.id, config: GeminiRunConfig())
+        try await rig.store.write(try JSONEncoder().encode(log), .pass1Call(revision), run: other.id)
+        await model.select(run: other.id)
+        #expect(model.lastRevision == nil)
+        #expect(model.lastFindings == nil)
+        #expect(model.lastCall?.revision == revision)
+    }
+
+    @Test func screenStaysAwakeOnlyWhileARerunRunsOnScreen() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        _ = try await rig.seedRun()
+        let idle = FakeIdleTimer()
+        let model = rig.model(idleTimer: idle)
+        await model.load()
+
+        model.screenAppeared()
+        #expect(idle.values == [false], "nothing is running yet")
+        model.startRerun()
+        #expect(idle.values.last == true, "the re-run keeps the screen awake")
+        await model.rerunTask?.value
+        #expect(idle.values.last == false, "and lets it sleep when the re-run ends")
+        #expect(idle.values.contains(true))
+
+        // Leaving the screen mid-run restores the setting at once.
+        idle.reset()
+        let gate = GatedRerunPipeline()
+        let gated = rig.model(pipeline: gate, idleTimer: idle)
+        await gated.load()
+        gated.screenAppeared()
+        gated.startRerun()
+        await gate.waitUntilStarted()
+        #expect(idle.values.last == true)
+        gated.screenDisappeared()
+        #expect(idle.values.last == false)
+        await gate.release()
+        await gated.rerunTask?.value
     }
 
     @Test func rerunShowsTheNewFindings() async throws {

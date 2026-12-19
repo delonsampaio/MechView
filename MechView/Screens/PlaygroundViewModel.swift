@@ -93,6 +93,10 @@ struct PlaygroundCall: Equatable {
     let durationText: String
     let headers: String
     let requestBody: String
+    /// The revision this request belongs to. It can be newer than the findings shown (a failed re-run).
+    let revision: Int
+    /// Why the call failed, when it did. Already masked.
+    let errorText: String?
 }
 
 @MainActor @Observable
@@ -157,6 +161,8 @@ final class PlaygroundViewModel {
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let client: (any GeminiClient)?
     @ObservationIgnored private let configStore: PlaygroundConfigStore
+    @ObservationIgnored private let idleTimer: any IdleTimerControlling
+    @ObservationIgnored private var isScreenVisible = false
     /// Not editable here (an M4 hook); carried through unchanged.
     @ObservationIgnored private let tools: [JSONValue]
 
@@ -165,13 +171,15 @@ final class PlaygroundViewModel {
         pipeline: any PipelineControlling,
         client: (any GeminiClient)?,
         configStore: PlaygroundConfigStore,
-        redactor: TextRedactor = TextRedactor()
+        redactor: TextRedactor = TextRedactor(),
+        idleTimer: any IdleTimerControlling = SystemIdleTimer()
     ) {
         self.store = store
         self.pipeline = pipeline
         self.client = client
         self.configStore = configStore
         self.redactor = redactor
+        self.idleTimer = idleTimer
         let config = configStore.runConfig()
         // A saved setting the screen cannot show (a level on an unknown model, "default" on
         // Gemini 3/4) is replaced by the nearest choice it can show, so no picker has an empty selection.
@@ -420,10 +428,19 @@ final class PlaygroundViewModel {
         func isCurrent(_ run: UUID) -> Bool { generation == lastResultGeneration && selectedRunID == run }
 
         guard let run = selectedRunID,
-              let state = try? await store.state(for: run), isCurrent(run),
-              let revision = await latestPass1Revision(of: state), isCurrent(run) else { return }
-        let pass1Data = try? await store.read(.pass1(revision), run: run)
-        let callData = try? await store.read(.pass1Call(revision), run: run)
+              let state = try? await store.state(for: run), isCurrent(run) else { return }
+        let revision = await latestPass1Revision(of: state)
+        guard isCurrent(run) else { return }
+        let pass1Data: Data? = if let revision { try? await store.read(.pass1(revision), run: run) } else { nil }
+        // The newest revision may be a Pass 1 that failed: it has a call log but no `pass1.json`.
+        var call: (revision: Int, log: CallLog)?
+        for candidate in Set([state.revision, revision ?? 0]).sorted(by: >) where candidate >= 1 {
+            if let data = try? await store.read(.pass1Call(candidate), run: run),
+               let log = try? JSONDecoder().decode(CallLog.self, from: data) {
+                call = (candidate, log)
+                break
+            }
+        }
         guard isCurrent(run) else { return }
 
         lastRevision = revision
@@ -432,12 +449,12 @@ final class PlaygroundViewModel {
             lastDroppedCount = file.dropped?.count ?? 0
             lastRawResponse = file.rawResponse.map { redactor($0) }
         }
-        if let callData, let log = try? JSONDecoder().decode(CallLog.self, from: callData) {
-            lastCall = display(log)
+        if let call {
+            lastCall = display(call.log, revision: call.revision)
         }
     }
 
-    private func display(_ log: CallLog) -> PlaygroundCall {
+    private func display(_ log: CallLog, revision: Int) -> PlaygroundCall {
         let headers = Redactor.redact(headers: log.redactedHeaders)
             .sorted { $0.key < $1.key }
             .map { "\($0.key): \($0.value)" }
@@ -448,7 +465,9 @@ final class PlaygroundViewModel {
             statusCode: log.statusCode,
             durationText: String(format: "%.1f s", log.durationSeconds),
             headers: redactor(headers),
-            requestBody: redactor(Self.prettyPrinted(log.requestBody)))
+            requestBody: redactor(Self.prettyPrinted(log.requestBody)),
+            revision: revision,
+            errorText: log.errorMessage.map { redactor($0) })
     }
 
     private static func prettyPrinted(_ data: Data) -> String {
@@ -463,6 +482,21 @@ final class PlaygroundViewModel {
 
     // MARK: Re-run
 
+    func screenAppeared() {
+        isScreenVisible = true
+        updateIdleTimer()
+    }
+
+    func screenDisappeared() {
+        isScreenVisible = false
+        updateIdleTimer()
+    }
+
+    /// A re-run can take minutes with no touch input, so the screen stays awake while it runs.
+    private func updateIdleTimer() {
+        idleTimer.setDisabled(isScreenVisible && isRerunning)
+    }
+
     /// Saves the settings on screen and re-runs Pass 1 on the selected run with them. The pipeline
     /// task is detached, so closing the Playground never cancels it.
     func startRerun() {
@@ -471,6 +505,7 @@ final class PlaygroundViewModel {
         isRerunning = true
         rerunError = nil
         rerunStatus = "Starting\u{2026}"
+        updateIdleTimer()
         let pipeline = pipeline
         let store = store
         rerunTask = Task.detached { [weak self] in
@@ -505,6 +540,7 @@ final class PlaygroundViewModel {
         }
         isRerunning = false
         rerunStatus = nil
+        updateIdleTimer()
         await load()
     }
 

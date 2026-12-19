@@ -23,7 +23,7 @@ struct PlaygroundView: View {
                 modelSection
                 requestSection
                 rerunSection
-                if model.lastRevision != nil { resultSection }
+                if model.lastRevision != nil || model.lastCall != nil { resultSection }
                 resetSection
             }
             .accessibilityIdentifier("playground.root")
@@ -37,7 +37,11 @@ struct PlaygroundView: View {
                 }
             }
             .task { await model.load() }
-            .onDisappear { model.save() }
+            .onAppear { model.screenAppeared() }
+            .onDisappear {
+                model.save()
+                model.screenDisappeared()
+            }
             .confirmationDialog("Reset all settings?", isPresented: $confirmsReset, titleVisibility: .visible) {
                 Button("Reset all settings", role: .destructive) { model.resetAllSettings() }
                     .accessibilityIdentifier("playground.resetAllConfirm")
@@ -278,7 +282,15 @@ struct PlaygroundView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let call = model.lastCall {
                         Text("\(call.method) \(call.path)").font(.footnote.monospaced().weight(.semibold))
-                        Text("Status \(call.statusCode) \u{00B7} \(call.durationText)").font(.footnote)
+                        Text(call.statusCode > 0
+                             ? "Status \(call.statusCode) \u{00B7} \(call.durationText)"
+                             : "No HTTP status \u{00B7} \(call.durationText)")
+                            .font(.footnote)
+                        if let errorText = call.errorText {
+                            Text("This request (r\(call.revision)) failed: \(errorText)")
+                                .font(.footnote).foregroundStyle(.red)
+                                .accessibilityIdentifier("playground.lastCallError")
+                        }
                         codeBlock("Headers", call.headers)
                         codeBlock("Request body", call.requestBody)
                     } else {
