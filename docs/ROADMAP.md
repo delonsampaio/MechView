@@ -8,7 +8,7 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 - [x] Gate 1 — repo + docs scaffold (2026-12-18)
 - [x] Gate 2 — Gemini research (Prompt 1) + VS Code spec review (Prompt 2) folded into `docs/SPEC.md` (2026-12-18)
 - [x] Gate 3 — implementation plan approved (2026-12-18)
-- [ ] Gate 4 — build (review pauses after Steps A, B, C)
+- [x] Gate 4 — build (review pauses after Steps A, B, C; final whole-branch review done; merged to main 2026-12-19)
 
 ## Milestone 1 — Local POC (current)
 **Step A — skeleton + pure logic**
