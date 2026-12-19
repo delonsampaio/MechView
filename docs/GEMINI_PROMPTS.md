@@ -300,3 +300,23 @@ Act as a read-only researcher. First read @GEMINI.md and follow its rules, then 
 
 Keep the answer under 900 words, ordered by importance, with URLs.
 ```
+
+---
+
+## Prompt 10 — Plan review: M2 slice 1 (vehicle on the report) [FOR VS CODE GEMINI]
+**Model: Carbon** (implementation plan review).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read the approved design @docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md and the implementation plan @docs/superpowers/plans/2026-12-19-m2-vehicle-slice1.md. Also skim @CLAUDE.md, and for the existing code the plan extends: @MechViewKit/Sources/MechViewKit/Models/RunState.swift, @MechViewKit/Sources/MechViewKit/Storage/InspectionStore.swift, @MechViewKit/Sources/MechViewKit/Gemini/HTTPTransport.swift, @MechView/App/AppEnvironment.swift, @MechView/Screens/RunViewModels.swift (ReportViewModel), @MechView/Screens/ReportView.swift, @MechView/Screens/RootView.swift.
+
+Review the PLAN (not code, none exists yet). Findings ordered by severity, each citing the plan task/step:
+1. Missing or wrong tasks: does every design requirement have a task and a test? Ordering or dependency mistakes (a task using a type defined later)? Any type or signature inconsistency between tasks?
+2. Correctness of the NHTSA handling: trust rule (VIN check valid AND ErrorCode exactly "0"), HTTP 400 + empty results meaning "no match", model-name matching design (de-duplicate, exact, alphanumeric, unique prefix), percent-encoding, the separate 15 s transport. Anything that could still show a false "0 recalls" or a confident wrong vehicle?
+3. Swift 6 / SwiftUI issues in the proposed view model and sheet design (main-actor isolation, double-tap protection, cancellation when the sheet closes, saving the VIN before the network call, atomic updates of RunState.scope.vehicleId through InspectionStore.update).
+4. Privacy and security: any path by which the VIN could reach Gemini, logs, or call logs; ATS or Info.plist needs; the test that proves it.
+5. Backward compatibility: adding RunFile.vehicle (switches over RunFile elsewhere?), runs without vehicle.json, schema versions.
+6. Test gaps: edge cases the plan's tests miss (VIN input hygiene, offline mid-lookup, sheet dismissed mid-request, retry semantics).
+7. Anything that would make this slice hard to extend to the next M2 items (camera VIN scan, vehicle history, PDF) or that over-builds beyond the slice.
+
+Mark any claim about Apple or NHTSA behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or later-milestone features as tasks. Keep the answer under 800 words.
+```
