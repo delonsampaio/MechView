@@ -216,6 +216,36 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
         #expect(text.hasSuffix("return `{\"findings\": []}`."))
     }
 
+    @Test func defaultInstructionStatesTheCosmeticVersusBodyRustRule() throws {
+        let text = DefaultSystemInstruction.text
+        for phrase in [
+            "rust on painted body panels is yellow",
+            "leak or perforation",
+            "light surface scratches",
+            "rust or wear on a badge, logo or emblem",
+            "road tar or glue",
+            "bare metal, or shows rust, is yellow",
+            "Category stays `maintenance`",
+        ] {
+            #expect(text.contains(phrase), "missing: \(phrase)")
+        }
+        // The explicit-judgment precedence and the more-severe-of rule are unchanged.
+        #expect(text.contains("use the MORE severe of the two"))
+    }
+
+    @Test func specSection8QuotesTheDefaultInstructionVerbatim() throws {
+        // Tests/MechViewKitTests/<file> -> repo root is four levels up.
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let spec = try String(contentsOf: root.appendingPathComponent("docs/SPEC.md"), encoding: .utf8)
+        let quoted = DefaultSystemInstruction.text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.isEmpty ? ">" : "> \($0)" }
+            .joined(separator: "\n")
+        #expect(spec.contains(quoted))
+    }
+
     @Test func customSystemInstructionIsUsed() throws {
         var c = GeminiRunConfig(); c.systemInstruction = "custom rules"
         let si = try #require(try pass1(c)["systemInstruction"] as? [String: Any])

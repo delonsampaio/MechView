@@ -11,6 +11,7 @@ Severity. Precedence: (1) an explicit judgment by the mechanic ("fine", "needs r
 - Brake pads (industry convention, owner decision 2026-12-18): green > 5 mm; yellow > 3 mm up to 5 mm (inclusive); red 3 mm or less. So "3 mil" is red.
 - Tire tread: green > 5/32"; yellow 3/32"–5/32" (inclusive); red < 3/32".
 - Battery voltage: green > 12.4 V; yellow 12.0–12.4 V (inclusive); red < 12.0 V. These apply ONLY to resting (engine-off) battery voltage. Do not apply them to a running/charging reading (about 13.5–14.7 V) or a cranking reading (about 9–11 V under load); use the mechanic's own judgment for those and do not invent a severity from the number.
+- Cosmetic versus body rust (owner decision 2026-12-19): rust on painted body panels is yellow (maintenance), because it can lead to a leak or perforation if not dealt with. Purely cosmetic items with no effect on function or integrity are green: light surface scratches, rust or wear on a badge, logo or emblem, road tar or glue. A scratch that goes through the paint to bare metal, or shows rust, is yellow. Category stays `maintenance` for these items.
 - Anything unsafe to drive (e.g. metal-on-metal braking, leaking brake fluid, cracked tire sidewall) is red even without a number.
 
 Category: `safety` (brakes, tires, steering, suspension, lights, anything affecting control or visibility), `reliability` (battery, belts, hoses, fluids that risk breakdown), `maintenance` (routine service items, wear within limits).
