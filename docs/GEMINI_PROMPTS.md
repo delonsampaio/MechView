@@ -253,3 +253,6 @@ Common rules to paste at the top of EVERY segment: "Handheld phone-camera footag
 3: Yellow reliability control-arm bushing cracked (front left); Yellow/Red hose leak at clamp. Small targets: arrow must land on the bushing / clamp.
 4: DTC P0301 (Yellow/Red reliability); belt cracking qualitative Yellow; wipers+headlights Green only; rear pads 7 mm Green.
 5: No findings, or only greens the mechanic named (tires, brakes). Anything else is invented.
+
+### Prompt 7b — one prompt per clip (owner request 2026-12-19) [FOR GEMINI APP (Veo)]
+Single multi-shot prompt per clip; if the model caps length (~8 s) and rushes or drops lines, fall back to the segment prompts above. Clip text is in the chat reply of 2026-12-19; ground truth above still applies.
