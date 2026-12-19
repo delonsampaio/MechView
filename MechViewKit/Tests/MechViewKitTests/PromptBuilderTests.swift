@@ -219,12 +219,18 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
     @Test func defaultInstructionStatesTheCosmeticVersusBodyRustRule() throws {
         let text = DefaultSystemInstruction.text
         for phrase in [
-            "rust on painted body panels is yellow",
+            "defaults for when the mechanic gives no judgment of their own",
+            "an explicit judgment by the mechanic still wins (precedence rule 1)",
+            "applies only to the three threshold items above, not to these",
+            "Rust on painted body panels (body panels only) is yellow",
             "leak or perforation",
+            "rust on brakes, brake lines, frame or subframe, suspension or exhaust is not covered here and follows the normal rules",
             "light surface scratches",
             "rust or wear on a badge, logo or emblem",
             "road tar or glue",
-            "bare metal, or shows rust, is yellow",
+            "as the mechanic describes it, goes through the paint to bare metal or shows rust is yellow",
+            "exception to the green-findings rule below",
+            "is still reported, as green, even though they did not call it fine",
             "Category stays `maintenance`",
         ] {
             #expect(text.contains(phrase), "missing: \(phrase)")
