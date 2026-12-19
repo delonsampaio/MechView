@@ -1,0 +1,666 @@
+import Foundation
+import MechViewKit
+import Observation
+
+// MARK: - Navigation
+
+/// Typed destinations of the root `NavigationStack`.
+enum Route: Hashable {
+    case processing(UUID)
+    case report(UUID)
+}
+
+enum RootNavigation {
+    /// The path after opening a run's report. `route` (the finished Processing screen) is dropped
+    /// when it is on top, so Back returns to Home. A report already on top is not pushed again
+    /// (double tap on "Open report", or a run finishing while its partial report is open).
+    static func pushingReport(_ id: UUID, onto path: [Route], replacing route: Route?) -> [Route] {
+        var result = path
+        if let route, result.last == route { result.removeLast() }
+        if result.last != .report(id) { result.append(.report(id)) }
+        return result
+    }
+}
+
+// MARK: - Shared report lookup
+
+extension InspectionStore {
+    /// The newest revision (from the run's current one down to 1) that has a `report.json`.
+    /// Mirrors `ReportPipeline.report(for:)`, which falls back the same way. Used to load a report's
+    /// images; whether a run HAS a report to show is `hasCurrentReport(for:)`.
+    func latestReportRevision(for state: RunState) async -> Int? {
+        var revision = state.revision
+        while revision >= 1 {
+            if let data = try? await read(.report(revision), run: state.id), !data.isEmpty { return revision }
+            revision -= 1
+        }
+        return nil
+    }
+
+    /// The run's CURRENT revision has a `report.json`. An older revision's report does not count:
+    /// a Playground rerun that fails before it renders must not look viewable (or partial) because
+    /// of the revision before it.
+    func hasCurrentReport(for state: RunState) async -> Bool {
+        guard state.revision >= 1,
+              let data = try? await read(.report(state.revision), run: state.id) else { return false }
+        return !data.isEmpty
+    }
+}
+
+// MARK: - Home
+
+enum RunRowStatus: Equatable {
+    case processing, failed
+    /// Failed in Pass 2 but a report exists (some arrows missing).
+    case partial
+    case ready
+}
+
+struct HomeRow: Identifiable, Equatable {
+    let state: RunState
+    /// The CURRENT revision has a report file (only looked up for failed runs: it tells a partial
+    /// run, whose Pass 2 failed after the report was written, from one that failed earlier).
+    let hasReport: Bool
+
+    var id: UUID { state.id }
+    var findingCount: Int? { state.findingCount }
+    var worstSeverity: Severity? { state.worstSeverity }
+
+    /// A rerun in progress (its stage dropped back, its report not written yet) is `.processing`,
+    /// even though the revision before it has a report.
+    var status: RunRowStatus {
+        switch state.stage {
+        case .rendered: .ready
+        case .failed: hasReport ? .partial : .failed
+        default: .processing
+        }
+    }
+
+    /// Ready runs open the report; everything else opens the Processing screen.
+    var route: Route { status == .ready ? .report(id) : .processing(id) }
+}
+
+enum ImportOutcome: Equatable {
+    case started(UUID)
+    /// Longer than three minutes: the view asks, then calls `confirmPendingImport` or `cancelPendingImport`.
+    case needsConfirmation
+    /// Refused up front; `errorMessage` holds the same text.
+    case rejected(String)
+    case failed(String)
+}
+
+@MainActor @Observable
+final class HomeViewModel {
+    private(set) var rows: [HomeRow] = []
+    var errorMessage: String?
+    /// `nil` when a usable key was found; otherwise the banner text.
+    let keyProblem: String?
+    var canImport: Bool { keyProblem == nil }
+    var pendingLongImport: Bool { pending != nil }
+    /// The detached task that runs the pipeline for the newest import. Tests await it.
+    private(set) var pipelineStartTask: Task<Void, Never>?
+
+    /// A long clip waiting for the user's decision. Whoever holds it owns its temp copy.
+    struct PendingImport: Sendable {
+        let url: URL
+        let durationSeconds: Double
+    }
+    private var pending: PendingImport?
+    /// A confirmed long import is running (its copy can take a while). The Home screen keeps the
+    /// import controls disabled and shows its spinner until it ends.
+    private(set) var isImportingConfirmed = false
+    @ObservationIgnored private var refreshGeneration = 0
+
+    @ObservationIgnored private let store: any InspectionStore
+    @ObservationIgnored private let pipeline: any PipelineControlling
+    @ObservationIgnored private let configProvider: any RunConfigProviding
+    @ObservationIgnored private let durationLoader: @Sendable (URL) async throws -> Double
+    @ObservationIgnored private let freeBytes: @Sendable () -> Int64
+
+    init(
+        store: any InspectionStore,
+        pipeline: any PipelineControlling,
+        configProvider: any RunConfigProviding,
+        keyProblem: String?,
+        durationLoader: @escaping @Sendable (URL) async throws -> Double = { try await VideoFile.loadDuration(of: $0) },
+        freeBytes: @escaping @Sendable () -> Int64 = HomeViewModel.availableDiskBytes
+    ) {
+        self.store = store
+        self.pipeline = pipeline
+        self.configProvider = configProvider
+        self.keyProblem = keyProblem
+        self.durationLoader = durationLoader
+        self.freeBytes = freeBytes
+    }
+
+    // MARK: List
+
+    /// Overlapping refreshes (a pipeline update during an import, say) finish in any order; only the
+    /// newest one may write `rows`.
+    func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        do {
+            let states = try await store.listRuns()
+            var loaded: [HomeRow] = []
+            for state in states {
+                let hasReport = state.stage == .failed ? await store.hasCurrentReport(for: state) : false
+                loaded.append(HomeRow(state: state, hasReport: hasReport))
+            }
+            guard generation == refreshGeneration else { return }
+            rows = loaded
+        } catch {
+            guard generation == refreshGeneration else { return }
+            errorMessage = "Couldn't load your inspections."
+        }
+    }
+
+    /// Loads the list, then keeps it current as runs change. Subscribes first so no change is missed.
+    func observe() async {
+        let stream = await pipeline.updates()
+        await refresh()
+        for await _ in stream {
+            await refresh()
+        }
+    }
+
+    // MARK: Import
+
+    /// Checks the picked video and, if it passes, creates a run and starts the pipeline.
+    /// `url` is the picker's temp copy: it is deleted on every path except `.needsConfirmation`,
+    /// where it is kept until the user decides.
+    func importVideo(_ url: URL) async -> ImportOutcome {
+        discardPending()
+        guard let keyProblem else { return await check(url) }
+        return reject(keyProblem, deleting: url)
+    }
+
+    /// Takes the waiting import out of the model, synchronously. The confirmation dialog resets its
+    /// binding (which calls `cancelPendingImport`) in the same pass as the button action, so the
+    /// button must claim the import before it starts any async work. After a claim,
+    /// `cancelPendingImport` has nothing left to delete and the claimant owns the temp copy.
+    func claimPendingImport() -> PendingImport? {
+        defer { pending = nil }
+        if pending != nil { isImportingConfirmed = true }
+        return pending
+    }
+
+    /// Imports a claimed long clip. Deletes its temp copy on every path.
+    func runConfirmedImport(_ claimed: PendingImport) async -> ImportOutcome {
+        defer { isImportingConfirmed = false }
+        return await createRunAndStart(claimed.url, durationSeconds: claimed.durationSeconds)
+    }
+
+    /// Deletes the temp copy of an import still waiting (Cancel, or the dialog being dismissed).
+    func cancelPendingImport() {
+        discardPending()
+    }
+
+    private func check(_ url: URL) async -> ImportOutcome {
+        let duration: Double
+        do {
+            duration = try await durationLoader(url)
+        } catch {
+            removeFile(url)
+            let message = "That video couldn't be read. Pick a different one."
+            errorMessage = message
+            return .failed(message)
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        switch ImportPolicy.check(durationSeconds: duration, fileBytes: bytes, freeBytes: freeBytes()) {
+        case .tooShort:
+            return reject("That video is too short. Record at least a few seconds of the walkaround.", deleting: url)
+        case .notEnoughSpace:
+            return reject("Not enough free space to import this video. Free up storage and try again.", deleting: url)
+        case .longWarning:
+            pending = PendingImport(url: url, durationSeconds: duration)
+            return .needsConfirmation
+        case .ok:
+            return await createRunAndStart(url, durationSeconds: duration)
+        }
+    }
+
+    private func createRunAndStart(_ url: URL, durationSeconds: Double) async -> ImportOutcome {
+        defer { removeFile(url) }
+        do {
+            let run = try await store.createRun(copying: url, durationSeconds: durationSeconds)
+            let config = configProvider.runConfig()
+            let pipeline = pipeline
+            // Detached so leaving this screen never cancels the run.
+            pipelineStartTask = Task.detached { await pipeline.start(run: run.id, config: config) }
+            await refresh()
+            return .started(run.id)
+        } catch {
+            let message = "The video couldn't be saved. Check the free space and try again."
+            errorMessage = message
+            return .failed(message)
+        }
+    }
+
+    private func reject(_ message: String, deleting url: URL) -> ImportOutcome {
+        removeFile(url)
+        errorMessage = message
+        return .rejected(message)
+    }
+
+    private func discardPending() {
+        if let pending { removeFile(pending.url) }
+        pending = nil
+    }
+
+    private func removeFile(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    nonisolated static func availableDiskBytes() -> Int64 {
+        let values = try? URL.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        // If the system cannot say, do not block the import on a guess.
+        return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+    }
+}
+
+// MARK: - Processing
+
+struct ProgressStep: Identifiable, Equatable {
+    enum Status: Equatable { case done, current, pending, failed }
+    let title: String
+    let status: Status
+    var id: String { title }
+}
+
+@MainActor @Observable
+final class RunViewModel {
+    let runID: UUID
+    private(set) var state: RunState?
+    private(set) var loadError: String?
+    private(set) var isRetrying = false
+    private var hasReport = false
+    private var isScreenVisible = false
+    /// Until the first update that is not older than the stored state (see `observe()`).
+    @ObservationIgnored private var isCatchingUp = true
+
+    @ObservationIgnored private let store: any InspectionStore
+    @ObservationIgnored private let pipeline: any PipelineControlling
+    @ObservationIgnored private let configProvider: any RunConfigProviding
+    @ObservationIgnored private let idleTimer: any IdleTimerControlling
+    @ObservationIgnored private let redactor: TextRedactor
+    /// A resume started by `observe()` for a run nothing is driving (the app was killed mid-run).
+    @ObservationIgnored private(set) var resumeTask: Task<Void, Never>?
+
+    init(
+        runID: UUID,
+        store: any InspectionStore,
+        pipeline: any PipelineControlling,
+        configProvider: any RunConfigProviding,
+        idleTimer: any IdleTimerControlling,
+        redactor: TextRedactor = TextRedactor()
+    ) {
+        self.runID = runID
+        self.store = store
+        self.pipeline = pipeline
+        self.configProvider = configProvider
+        self.idleTimer = idleTimer
+        self.redactor = redactor
+    }
+
+    // MARK: Derived state
+
+    enum HeaderState: Equatable { case working, failed, done }
+
+    /// A retry has been asked for and the pipeline has not yet moved the run off `.failed`.
+    /// From the first non-failed update on, the run's own stage speaks again.
+    private var isShowingRetry: Bool { isRetrying && stage == .failed }
+
+    /// What the header shows. A retry under way is `.working`, never the old failure.
+    var headerState: HeaderState {
+        if isShowingRetry { return .working }
+        switch stage {
+        case .failed: return .failed
+        case .rendered: return .done
+        default: return .working
+        }
+    }
+
+    var stage: RunStage? { state?.stage }
+    var isFinished: Bool { stage == .rendered }
+    /// Work is in progress: not done and not failed. A retry under way counts as work, so the
+    /// screen stays awake for the whole retried upload.
+    var isActive: Bool {
+        guard let stage else { return false }
+        if stage == .rendered { return false }
+        return stage != .failed || isRetrying
+    }
+
+    var statusText: String {
+        if isShowingRetry { return "Retrying\u{2026}" }
+        guard let stage else { return "Saving video\u{2026}" }
+        return Self.statusText(for: stage)
+    }
+
+    /// `stage` is the last stage that finished, so the text names the work now under way.
+    static func statusText(for stage: RunStage) -> String {
+        switch stage {
+        case .saved: "Compressing\u{2026}"
+        case .compressed, .uploading: "Uploading\u{2026}"
+        case .uploaded: "Analyzing the video\u{2026}"
+        case .pass1Done: "Locating parts in frames\u{2026}"
+        case .pass2Done: "Drawing callouts\u{2026}"
+        case .rendered: "Done"
+        case .failed: "Something went wrong"
+        }
+    }
+
+    /// The readable failure, while the run is failed and no retry is under way.
+    var failureMessage: String? {
+        guard stage == .failed, !isRetrying else { return nil }
+        let message = redactor(state?.failureMessage ?? "")
+        return message.isEmpty ? "Something went wrong. Try again." : message
+    }
+
+    var canRetry: Bool { failureMessage != nil }
+    /// Failed in Pass 2, but a report exists.
+    var isPartial: Bool { canRetry && hasReport }
+    var canOpenReport: Bool { isPartial }
+    let partialMessage = "Some arrows couldn't be placed."
+
+    /// Shown while a run is working: the upload fails if the app leaves the foreground (a background
+    /// upload session is out of scope for M1). Hidden once the run is done or has failed.
+    static let keepOpenHint = "Keep MechView open while it uploads."
+    var keepOpenHint: String? { isActive ? Self.keepOpenHint : nil }
+
+    var steps: [ProgressStep] {
+        let titles = ["Prepare video", "Upload", "Analyze video", "Find defects", "Draw callouts"]
+        let failedIndex = stage == .failed ? Self.stepIndex(failedStage: state?.failedStage) : nil
+        let current = Self.stepIndex(completed: stage)
+        return titles.enumerated().map { index, title in
+            let status: ProgressStep.Status
+            if let failedIndex {
+                // While a retry runs, the step that failed is the one being redone.
+                let atFailure: ProgressStep.Status = isRetrying ? .current : .failed
+                status = index < failedIndex ? .done : (index == failedIndex ? atFailure : .pending)
+            } else {
+                status = index < current ? .done : (index == current ? .current : .pending)
+            }
+            return ProgressStep(title: title, status: status)
+        }
+    }
+
+    private static func stepIndex(completed stage: RunStage?) -> Int {
+        switch stage {
+        case nil, .saved, .failed: 0
+        case .compressed, .uploading: 1
+        case .uploaded: 2
+        case .pass1Done: 3
+        case .pass2Done: 4
+        case .rendered: 5
+        }
+    }
+
+    private static func stepIndex(failedStage: RunStage?) -> Int {
+        switch failedStage {
+        case .uploading: 1
+        case .uploaded, .pass1Done: 2
+        case .pass2Done: 3
+        case .rendered: 4
+        default: 0
+        }
+    }
+
+    // MARK: Lifecycle
+
+    /// Subscribes to updates FIRST, then reads the stored state: the pipeline never replays the
+    /// current state, so a change between the two would be lost the other way round. Runs until
+    /// the stream ends or the task is cancelled.
+    func observe() async {
+        let stream = await pipeline.updates()
+        await loadStoredState()
+        resumeIfNothingIsDriving()
+        // The store is written before an update is published, so an update buffered while the stored
+        // state was being read can be OLDER than what was read. Applying it would move the screen
+        // back (and, if it was the last one, leave it there). Skip those; once an update is not
+        // behind, the rest arrive in publish order and are all applied.
+        isCatchingUp = true
+        for await update in stream where update.id == runID {
+            if isCatchingUp {
+                if let state, update.isBehind(state) { continue }
+                isCatchingUp = false
+            }
+            await apply(update)
+        }
+    }
+
+    func screenAppeared() {
+        isScreenVisible = true
+        updateIdleTimer()
+    }
+
+    func screenDisappeared() {
+        isScreenVisible = false
+        updateIdleTimer()
+    }
+
+    /// Restarts a failed run from its last finished stage.
+    func retry() async {
+        guard canRetry else { return }
+        isRetrying = true
+        isCatchingUp = false  // a retry legitimately moves the run back from `.failed`
+        updateIdleTimer()
+        defer {
+            isRetrying = false
+            updateIdleTimer()
+        }
+        await pipeline.start(run: runID, config: configProvider.runConfig())
+    }
+
+    // MARK: Private
+
+    private func loadStoredState() async {
+        do {
+            await apply(try await store.state(for: runID))
+            loadError = nil
+        } catch {
+            loadError = "This inspection could not be opened."
+        }
+    }
+
+    private func apply(_ newState: RunState) async {
+        state = newState
+        hasReport = newState.stage == .failed ? await store.hasCurrentReport(for: newState) : false
+        updateIdleTimer()
+    }
+
+    /// A run that is neither done nor failed but has no task (the app was killed) would spin
+    /// forever. `start` is ignored by the pipeline when the run already has a task.
+    private func resumeIfNothingIsDriving() {
+        guard isActive else { return }
+        let pipeline = pipeline
+        let store = store
+        let runID = runID
+        let revision = state?.revision ?? 0
+        let liveConfig = configProvider.runConfig()
+        // A run that was started with some settings resumes with those, not with whatever the
+        // Playground holds now. The live config is the fallback (no revision yet, or no saved file).
+        resumeTask = Task {
+            let config = await Self.savedConfig(in: store, run: runID, revision: revision) ?? liveConfig
+            await pipeline.start(run: runID, config: config)
+        }
+    }
+
+    private static func savedConfig(in store: any InspectionStore, run: UUID, revision: Int) async -> GeminiRunConfig? {
+        guard revision >= 1,
+              let data = try? await store.read(.config(revision), run: run),
+              let config = try? JSONDecoder().decode(GeminiRunConfig.self, from: data) else { return nil }
+        return config
+    }
+
+    private func updateIdleTimer() {
+        idleTimer.setDisabled(isScreenVisible && isActive)
+    }
+}
+
+// MARK: - Ordering of states
+
+extension RunState {
+    /// Orders states of one run by how far it has got: revision first, then stage. A failed state
+    /// sits just above the stage it failed on; one with no known stage counts as the newest.
+    fileprivate var progressKey: (revision: Int, order: Int) {
+        func rank(_ stage: RunStage) -> Int {
+            switch stage {
+            case .saved: 0
+            case .compressed: 1
+            case .uploading: 2
+            case .uploaded: 3
+            case .pass1Done: 4
+            case .pass2Done: 5
+            case .rendered: 6
+            case .failed: Int.max / 4
+            }
+        }
+        if stage == .failed {
+            return (revision, failedStage.map { rank($0) * 2 + 1 } ?? Int.max)
+        }
+        return (revision, rank(stage) * 2)
+    }
+
+    /// `self` is strictly older than `other`.
+    fileprivate func isBehind(_ other: RunState) -> Bool {
+        let a = progressKey, b = other.progressKey
+        return a.revision != b.revision ? a.revision < b.revision : a.order < b.order
+    }
+}
+
+// MARK: - Report
+
+struct ReportCard: Identifiable, Equatable {
+    let id: String
+    let severity: Severity
+    let component: String
+    /// `nil` when no measurement was spoken (the card then omits the line).
+    let measuredValue: String?
+    let customerSummary: String
+    let transcript: String
+    let hasArrow: Bool
+    /// The annotated image, else the raw frame, else nothing (missing files are tolerated).
+    let imageURL: URL?
+
+    /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
+    var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }
+}
+
+struct ReportSection: Identifiable, Equatable {
+    let severity: Severity
+    let cards: [ReportCard]
+    var id: Severity { severity }
+}
+
+struct SeverityCount: Equatable {
+    let severity: Severity
+    let count: Int
+}
+
+enum ReportPhase: Equatable {
+    case loading
+    case loaded
+    case failed(String)
+}
+
+@MainActor @Observable
+final class ReportViewModel {
+    let runID: UUID
+    private(set) var phase: ReportPhase = .loading
+    private(set) var sections: [ReportSection] = []
+    private(set) var counts: [SeverityCount] = Severity.allCases.map { SeverityCount(severity: $0, count: 0) }
+
+    let emptyMessage = "No issues were reported in this inspection."
+    /// When the inspection was recorded (the run's creation), else when the report was made.
+    private(set) var inspectionDate: Date?
+    /// Pass 1 findings the app could not read (`dropped` in `pass1.json`). Zero when all were read.
+    private(set) var droppedCount = 0
+
+    /// A factual note for the report, or `nil` when every finding was read.
+    var droppedNote: String? {
+        switch droppedCount {
+        case ..<1: nil
+        case 1: "1 finding couldn't be read from the video."
+        default: "\(droppedCount) findings couldn't be read from the video."
+        }
+    }
+
+    /// A loaded report with no findings. Never true while loading or after an error.
+    var isEmpty: Bool { phase == .loaded && sections.isEmpty }
+
+    @ObservationIgnored private let store: any InspectionStore
+    @ObservationIgnored private let pipeline: any PipelineControlling
+    @ObservationIgnored private let redactor: TextRedactor
+
+    init(
+        runID: UUID, store: any InspectionStore, pipeline: any PipelineControlling,
+        redactor: TextRedactor = TextRedactor()
+    ) {
+        self.runID = runID
+        self.store = store
+        self.pipeline = pipeline
+        self.redactor = redactor
+    }
+
+    func load() async {
+        phase = .loading
+        do {
+            let report = try await pipeline.report(for: runID)
+            let state = try? await store.state(for: runID)
+            inspectionDate = state?.createdAt ?? report.createdAt
+            var revision = state?.revision ?? 0
+            if let state, let found = await store.latestReportRevision(for: state) { revision = found }
+            build(from: report, revision: revision)
+            droppedCount = await Self.droppedCount(in: store, run: runID, revision: revision)
+            phase = .loaded
+        } catch {
+            let text = (error as? LocalizedError)?.errorDescription
+            phase = .failed(redactor(text ?? "The report could not be opened."))
+        }
+    }
+
+    /// The `dropped` entries of this revision's `pass1.json`, counted without re-decoding the
+    /// model's raw reply (only the `dropped` key is read). Any problem counts as none.
+    private static func droppedCount(in store: any InspectionStore, run: UUID, revision: Int) async -> Int {
+        struct Dropped: Decodable { var dropped: [DroppedFinding]? }
+        guard revision >= 1,
+              let data = try? await store.read(.pass1(revision), run: run),
+              let file = try? JSONDecoder().decode(Dropped.self, from: data) else { return 0 }
+        return file.dropped?.count ?? 0
+    }
+
+    private func build(from report: InspectionReport, revision: Int) {
+        let cards = report.findings.map { card(for: $0, revision: revision) }
+        // Fixed Red, Yellow, Green order; cards keep the report's own order inside each section.
+        sections = Severity.allCases.compactMap { severity in
+            let matching = cards.filter { $0.severity == severity }
+            return matching.isEmpty ? nil : ReportSection(severity: severity, cards: matching)
+        }
+        counts = Severity.allCases.map { severity in
+            SeverityCount(severity: severity, count: cards.filter { $0.severity == severity }.count)
+        }
+    }
+
+    private func card(for entry: ReportFinding, revision: Int) -> ReportCard {
+        let finding = entry.finding
+        let measured = finding.measuredValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ReportCard(
+            id: finding.id,
+            severity: finding.severity,
+            component: finding.component,
+            measuredValue: measured.isEmpty ? nil : measured,
+            customerSummary: finding.customerSummary,
+            transcript: finding.techTranscript,
+            hasArrow: entry.hasArrow,
+            imageURL: imageURL(for: finding.id, revision: revision))
+    }
+
+    private func imageURL(for id: String, revision: Int) -> URL? {
+        guard revision >= 1 else { return nil }
+        let candidates: [RunFile] = [.annotated(revision, id), .frame(revision, id)]
+        return candidates
+            .map { store.url(for: $0, run: runID) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+}

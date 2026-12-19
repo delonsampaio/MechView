@@ -76,12 +76,12 @@ compressed.mp4        1280x720 export
 state.json            single source of truth: schemaVersion, stage, upload {name, uri, uploadedAt, state},
                       current revision number, errors
 r<N>/                 one folder per Pass 1 run ("revision")
-  config.json         model, fps, thinking, prompt hash that produced this revision
-  pass1.json          {"rawResponse", "findings", "dropped"}
+  config.json         the full run config that produced this revision (model, fps, thinking, temperature, mediaResolution, Pass 2 concurrency, tools, and the whole system instruction text, not a hash)
+  pass1.json          {"rawResponse": <model text>, "findings": [Finding, sorted, ids f1...], "dropped": [{"index", "reason"}]}
   report.json         the versioned InspectionReport for this revision
-  frames/<id>.jpg
-  pass2/<id>.json
-  annotated/<id>.jpg
+  frames/<id>.jpg     the JPEG sent to Pass 2 that the box belongs to
+  pass2/<id>.json     {"usedTimestamp": <s>, "box_2d": [ymin,xmin,ymax,xmax] | null, "found": bool, "error": <text, only on failure>}
+  annotated/<id>.jpg  frames/<id>.jpg with the arrow (unchanged when there is no box)
 ```
 Rules:
 - **Revisions:** a Playground "Re-run Pass 1" creates `r<N+1>/` and leaves older revisions intact (so results can be compared, and stale frames/IDs can't collide). Upload and originals are shared across revisions.
@@ -89,6 +89,7 @@ Rules:
 - **Upload record first:** `state.json` records the Files API `name`/`uri` as soon as the upload finalizes (stage `uploading`), before `ACTIVE` polling, so a crash mid-poll resumes polling instead of re-uploading.
 - **Resume:** continue from the last stage whose output exists and validates. An upload older than 47 h is expired and re-uploaded.
 - **Finding IDs are assigned by the client** (`f1`, `f2`, … in timestamp order, after decoding). The model's own `id` is ignored, so file names are always safe and unique.
+- **Failures:** any error sets `stage = failed`, `failedStage` to the stage being worked on (`compressed`, `uploading`, `pass1Done`, `pass2Done` or `rendered`) and a readable `failureMessage`; `start` never throws. A later `start` resumes at `failedStage`. Cancellation is not a failure: the run stays at its last finished stage. If some Pass 2 calls fail, the report is still written (those findings without an arrow) and the run is `failed` at `pass2Done`; retrying repeats only those findings.
 - **Reentrancy:** the pipeline keeps at most one active task per run UUID; a second Retry or Playground action while one is running is ignored (or queued), so a run can never double-upload.
 - **Duration check:** at import, reject clips under 1 s; warn (but allow) over 3 minutes. Product target is 30 s–3 min.
 - **Report wrapper:** the rendered report is a versioned `InspectionReport` (`schemaVersion`, run metadata, findings), so M2 (VIN/recalls/PDF) extends the wrapper and never rewrites `pass1.json`.
@@ -112,14 +113,14 @@ Store `uri` and `uploadedAt`. Files expire at 48 h (confirmed). Limits: 2 GB per
 
 Config (all editable in the Playground):
 - **Model ID:** default `gemini-4-hydrogen`; fallback `gemini-3.5-flash-lite`. Free-tier availability of Hydrogen is **[UNVERIFIED]** (Gemini says yes; Claude found no official list). The Playground has a "List models" button (`GET /v1beta/models`) to see what the key can use.
-- **Thinking:** a `ThinkingConfig` enum, never both fields, validated per model family. Gemini 4: `thinkingLevel` ∈ `low | medium | high | xhigh` (default high; **never** `minimal`, **never** `thinkingBudget`, either gives 400). Gemini 3.x: `minimal | low | medium | high` (no `xhigh`). Pass 1 default `medium`, Pass 2 default `low`. Gemini 3.x: `thinkingLevel`. Gemini 2.5 (legacy, deprecated for new projects): `thinkingBudget`.
+- **Thinking:** a `ThinkingConfig` enum, never both fields, validated per model family. Gemini 4: `thinkingLevel` ∈ `low | medium | high | xhigh` (Gemini 4's own default is high; MechView's defaults are Pass 1 medium and Pass 2 low; **never** `minimal`, **never** `thinkingBudget`, either gives 400). Gemini 3.x: `minimal | low | medium | high` (no `xhigh`). Gemini 3.x: `thinkingLevel`. Gemini 2.5 (legacy, deprecated for new projects): `thinkingBudget`.
 - **Temperature:** optional, **omitted by default**. Gemini reports Gemini 4 ignores it under reasoning; Claude could only confirm this for Gemini 4 Neon **[UNVERIFIED for Hydrogen]**. Do not rely on it for determinism.
 - **`mediaResolution`:** optional, unset by default; encoded as `MEDIA_RESOLUTION_LOW|MEDIUM|HIGH`. (Video costs roughly 70 tokens/frame at LOW and 258–280 at default/HIGH, plus ~25–32 audio tokens/s.)
 - **Structured output:** `responseMimeType: application/json` plus `responseJsonSchema` (current standard; standard JSON Schema, `["string","null"]` for nullable). Never send `responseSchema` in the same request. Agentic video understanding stays off (static mode only).
 - **Timestamps:** Gemini's native format is `MM:SS`; sub-second values are not documented as reliable. M1 keeps `timestamp_seconds` and logs the drift on the validation clips. If drift is bad, switch the schema to `timestamp_mm_ss` and parse client-side.
 
 ### 6.3 Frame extraction (app target)
-`AVAssetImageGenerator` on `original.<ext>` (full quality) with `requestedTimeToleranceBefore/After = .zero`, `appliesPreferredTrackTransform = true`, async `image(at:)`. Clamp timestamp to `[0, duration]`. Encode JPEG ~0.85, long edge ≤ 1600 px.
+`AVAssetImageGenerator` on `original.<ext>` (full quality) with `requestedTimeToleranceBefore/After = .zero`, `appliesPreferredTrackTransform = true`, async `image(at:)`. Clamp the time to `[0, end − one frame]`, where `end` is the VIDEO track's own end (audio can outlast video on iPhone clips; a zero-tolerance request at or past the end fails), and retry once a few frames earlier if the last frame still cannot be read. Encode JPEG ~0.85, long edge ≤ 1600 px.
 
 ### 6.4 Pass 2 — frame → `box_2d`
 One call per finding: `contents: [ {text: task prompt}, {inlineData: jpeg} ]` — **text first, then the single image**. The prompt gives `component` and `visual_target_hint` and asks for JSON (§7.2). Coordinates are normalized `0–1000`, `[ymin, xmin, ymax, xmax]`. Google's docs are inconsistent on single-image part order (some examples put the text first, general guidance says media first), and the API accepts both. The owner's convention (text first) stays as the default and lives in one `PromptBuilder` constant, so it can be flipped and compared on clip 1 if arrows look off.
@@ -171,6 +172,7 @@ Stored in `MechViewKit/Prompts/DefaultSystemInstruction.swift` and shown in the 
 > - Brake pads (industry convention, owner decision 2026-12-18): green > 5 mm; yellow > 3 mm up to 5 mm (inclusive); red 3 mm or less. So "3 mil" is red.
 > - Tire tread: green > 5/32"; yellow 3/32"–5/32" (inclusive); red < 3/32".
 > - Battery voltage: green > 12.4 V; yellow 12.0–12.4 V (inclusive); red < 12.0 V. These apply ONLY to resting (engine-off) battery voltage. Do not apply them to a running/charging reading (about 13.5–14.7 V) or a cranking reading (about 9–11 V under load); use the mechanic's own judgment for those and do not invent a severity from the number.
+> - Cosmetic versus body rust (owner decision 2026-12-19). These are defaults for when the mechanic gives no judgment of their own: an explicit judgment by the mechanic still wins (precedence rule 1), and the more-severe-of rule applies only to the three threshold items above, not to these. Rust on painted body panels (body panels only) is yellow, because it can lead to a leak or perforation if not dealt with; rust on brakes, brake lines, frame or subframe, suspension or exhaust is not covered here and follows the normal rules. Purely cosmetic items with no effect on function or integrity are green: light surface scratches, rust or wear on a badge, logo or emblem, road tar or glue. A scratch that, as the mechanic describes it, goes through the paint to bare metal or shows rust is yellow. This is an exception to the green-findings rule below: a cosmetic item the mechanic narrates (a little scratch, road tar, rust on a logo) is still reported, as green, even though they did not call it fine. Category stays `maintenance` for these items.
 > - Anything unsafe to drive (e.g. metal-on-metal braking, leaking brake fluid, cracked tire sidewall) is red even without a number.
 >
 > Category: `safety` (brakes, tires, steering, suspension, lights, anything affecting control or visibility), `reliability` (battery, belts, hoses, fluids that risk breakdown), `maintenance` (routine service items, wear within limits).
@@ -184,16 +186,16 @@ The client sorts again with `FindingSorter` (deterministic; ties break by `times
 - `ArrowGeometry.callout(box:imageSize:) -> Arrow(tail, tip)`:
   Pixel coordinates use a top-left origin (`ymin = 0` is the top edge).
   1. Rank the four sides by free image space beyond the box edge. Ties break in the order top, left, right, bottom.
-  2. Tip sits at the middle of that box edge, offset outward by a gap (≈ 1.5 % of the short image side) so it does not cover the defect. The tip is then clamped to stay at least an edge inset (≈ 2 % of the short side) inside the image, so strokes and the outline never clip.
-  3. Tail is a fixed length away (≈ 12 % of the short side), also clamped inside the image. If the tail would be shorter than a minimum (≈ 6 % of the short side) on this side, try the next-ranked side.
-  4. If **no side** has room (box covers most of the frame, or all four sides fail step 3), draw **no arrow**: render only a thin box outline. An arrow into the middle of a huge box would cover the defect, which is an anti-goal.
+  2. The tip sits at the middle of that box edge, offset outward by a gap (≈ 1.5 % of the short image side) so it does not cover the defect. **The tip is never moved sideways**, so the arrow always points at the box; it must stay at least 1 px inside the image, otherwise that side fails. (Changed after the Pause A review: clamping the tip into the image inset made arrows for corner-hugging boxes point beside the box.)
+  3. Tail is a fixed length away (≈ 12 % of the short side) and is clamped inside the edge inset (≈ 2 % of the short side), so the shaft may tilt slightly. If the tail would be shorter than a minimum (≈ 6 % of the short side) on this side, try the next-ranked side.
+  4. Non-finite or non-positive image sizes, and non-finite boxes, produce no arrow. If **no side** has room (box covers most of the frame, or all four sides fail step 3), draw **no arrow**: render only a thin box outline. An arrow into the middle of a huge box would cover the defect, which is an anti-goal.
 - Rendering (app target): `UIGraphicsImageRenderer` draws the arrow (severity-colored with a white outline for contrast) plus an optional thin box outline onto the frame. No `GeometryReader` mapping anywhere. The frame orientation is already correct because of `appliesPreferredTrackTransform`.
 
 ## 10. UI (M1)
 - **Home:** list of runs (date, finding count, worst severity) + "New inspection" (PhotosPicker; camera capture optional/secondary).
 - **Processing:** stage progress, retry button on failure, works offline until upload.
 - **Report:** header summary (counts by severity), cards in sorted order: severity color band, component, measured value, customer summary, annotated frame, tech transcript in a disclosure.
-- **Prompt Playground (hidden: long-press the Home title):** edit system instruction, model ID ("List models" button), `fps`, thinking mode (valid options change with the model), optional temperature, optional `mediaResolution`, Pass 2 concurrency; "Re-run Pass 1" on the cached upload (re-upload only if expired); show raw request/response and timings; "Reset to default". Overrides persist in `UserDefaults`.
+- **Prompt Playground (hidden: long-press the Home title):** edit system instruction, model ID ("List models" button), `fps`, thinking mode (valid options change with the model), optional temperature, optional `mediaResolution`, Pass 2 concurrency; "Re-run Pass 1" on the cached upload (re-upload only if expired); show raw request/response and timings (the request is read from `r<N>/pass1.call.json`, the redacted call log Pass 1 writes next to `pass1.json`; the response is `rawResponse` in `pass1.json`); "Reset to default". Overrides persist in `UserDefaults`.
 
 ## 11. Secrets
 `Secrets.xcconfig` (gitignored, in `.aiexclude`) defines `GEMINI_API_KEY`; Info.plist reads it as a build setting. `Secrets.example.xcconfig` is committed with a placeholder. Never log the key; redact it from the Playground's raw-request view.
@@ -219,3 +221,13 @@ Prompt 2 review (VS Code Gemini, 2026-12-18, raw text in `docs/GEMINI_FEEDBACK.m
 
 ## 14. Left to the builder
 File/type names inside the package, SwiftUI view composition, color palette, arrow styling details, progress copy, error wording, and test fixtures, within the rules above.
+
+## 15. Enterprise architectural seams
+Direction (owner, 2026-12-19; see `docs/ROADMAP.md`): MechView is meant to grow into an enterprise B2B DVI platform (M2 v1.0 solo, M3 v2.0 team SaaS, M4 v3.0 enterprise) without rewrites. M1 scope does NOT change: nothing below is built in M1 unless marked "present". These four seams are the only forward-looking constraints on M1 code. Status as audited on 2026-12-19 against the finished Gate 4 code:
+
+1. **Scoping metadata (multi-tenant entity IDs).** Inspections should be able to carry optional scoping fields (`organizationId`, `locationId`, `technicianId`, `vehicleId`, `repairOrderNumber`) that default to local/empty values in M1. They belong on the inspection record (`RunState`/report wrapper), NOT on `Finding`, which is the Gemini output schema. Status: **missing** (additive optional fields; Bucket A). Present: UUID run ids, `schemaVersion` on state and report, finding ids unique per run.
+2. **Non-destructive, editable annotations.** The raw extracted frame and the annotation data are persisted separately from the baked image, so a later editor can change them and re-render. Status: **partially present**: `r<N>/frames/<id>.jpg` (raw), `r<N>/pass2/<id>.json` (normalized `box_2d`, found, used timestamp) and the original/compressed video are kept; the baked `annotated/<id>.jpg` is derived. **Missing:** a mutable `Annotation` model (arrow tail/tip, optional label, `isUserEdited`), an edits overlay (summary/severity overrides) that leaves `pass1.json` as the immutable raw AI answer, and the box in `report.json` (Bucket A for the model types, Bucket B for any renderer/pipeline change).
+3. **Lifecycle and audit timestamps.** An `InspectionStatus` (`draft`, `techSubmitted`, `advisorReview`, `sentToCustomer`, `customerResponded`, `archived`) kept SEPARATE from `RunStage` (pipeline progress), plus `updatedAt`. Status: **missing** (`createdAt` present). Adding optional fields is Bucket A; stamping `updatedAt` inside `InspectionStore.update` changes store behaviour and tests, so it is Bucket B.
+4. **Protocol boundaries.** Status: **present** for `GeminiClient` + `RequestAuthorizer` (key, endpoint and model are config; paid tier/Vertex is a swap), the default-empty `tools` hook on `GeminiRunConfig` (M4 File Search), `InspectionStore` behind view models, and `FrameProviding`/`VideoCompressing`/`Annotating` pipeline protocols. **Missing, deliberately:** `VehicleEnrichmentProvider` (M2), `ShopSystemAdapter` (M4) and an entity-level `InspectionRepository` (the current store is run-folder/file oriented; a cloud store would add an entity layer on top, Bucket B). M1 assumes no single shop or vehicle in code; it simply has no vehicle or shop concept yet.
+
+Discipline: additive optional fields with defaults are acceptable; structural refactors wait until the owner approves them (after the M1 validation). Never hard-code one-shop/one-vehicle/one-user assumptions into new code.

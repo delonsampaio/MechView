@@ -1,0 +1,81 @@
+# MechView — Validation log
+
+Results of real runs against the live Gemini API. Never put keys, raw request headers or customer data here.
+
+## 2026-12-18 — first live smoke test (Task 11, controller run)
+
+Clip: synthetic, `TestVideos/synthetic-brake.mp4` (gitignored). 1080×1920 portrait H.264 + AAC, 10.9 s. Video is a grey frame with a red rectangle at pixels (x 300, y 800, 480×260); audio is macOS `say` (voice Samantha) narrating: "front left brake pad … inner pad against the rotor … measures two millimeters … metal on metal soon … needs to be replaced right away."
+Run: `LiveSmokeTests` through `xcodebuild test` on the iPhone 17 Pro iOS 27 simulator, default `GeminiRunConfig` (model `gemini-4-hydrogen`, fps 1.0, Pass 1 thinking medium, Pass 2 thinking low, no temperature).
+
+| Check | Result |
+|---|---|
+| Key accepted, `gemini-4-hydrogen` accepted with `thinkingLevel` config | yes |
+| Files API finalize call WITHOUT the key header accepted | yes (upload succeeded) |
+| Stages | compressed 2.7 s → uploaded 9.4 s → pass1Done 15.1 s → pass2Done/rendered 18.5 s (a first run took 22.3 s) |
+| Pass 1 findings | 1: "Front left brake pad", red, safety, `t = 5.0`, measured "2 millimeters", summary quotes the 3 mm threshold correctly, no invented extras |
+| Pass 2 box (`box_2d`, y first) | `[417, 278, 552, 722]` → pixels x 300–780, y 800–1060 on 1080×1920: matches the red rectangle exactly |
+| Portrait orientation survived export and extraction | yes (box maps correctly on the upright frame) |
+| Arrow drawing | not exercised: the live test uses a pass-through `Annotating`; the real renderer is Task 12 |
+
+Notes
+- `measured_value` came back as "2 millimeters" (spoken form), not "2 mm". Acceptable; the customer summary is clean.
+- Free-tier vs paid-tier: the key belongs to the owner's credit-backed project (see memory), so the paid-tier terms are expected to apply. Not independently verified from the API.
+- Not yet tested live: real iPhone HEVC footage, audio preserved through the composition fallback, 4K sources, long clips, `fps` 2.0, temperature behaviour on Hydrogen, timestamp drift on real narration, `List models` output.
+
+## 2026-12-19 — first on-device run (owner's iPhone, 5 AI-generated clips, screenshots only)
+
+Clips: Veo-generated test videos with scripted narration (prompts and answer key in `docs/GEMINI_PROMPTS.md`, Prompt 7), imported through the app on the owner's iPhone. Evidence: 12 report screenshots from the owner. Not captured: stage timings, raw Pass 1/Pass 2 JSON (needs the Xcode "Download Container" step), fps 1.0 vs 2.0 comparison, real iPhone-recorded footage, a clip over 2 minutes.
+
+| Clip | Expected | Result in app | Verdict |
+|---|---|---|---|
+| 1 quiet portrait | Red brake pad FL 2 mm; Green tire 8/32; battery 11.6 V | Red "Front left brake pads, 2 millimeters"; Red "Battery, 11.6 volts"; Green "Front left tire tread, 8/32nds" | Pass. The answer key said Yellow for the battery; SPEC §8 says red below 12.0 V, so Red is correct (the key was wrong). |
+| 2 noisy, mumbled | Red axle-seal leak; Red tire bulge | Red "Rear right axle seal" (oil on brake explained); Red "Front right tire" (sidewall bulge, replace) | Pass. Both spoken findings captured despite noise. |
+| 3 landscape, fast pan, small target | Yellow bushing; Yellow hose leak | Yellow "Front left control arm bushing"; Yellow "Upper radiator hose" (leak at clamp) | Pass. Boxes sit tightly on the cracked bushing and on the clamp. |
+| 4 mixed | DTC P0301; belt cracking; wipers+headlights fine; rear pads 7 mm fine | Yellow "Check engine light / Cylinder 1 misfire" (P0301 in summary and transcript); Yellow "Serpentine belt"; Green "Wipers and headlights"; Green "Rear brake pads, 7 millimeters" | Pass. Wipers and headlights came back as one finding with the box on the headlight only. |
+| 5 low light, "all fine" | No findings or only named greens | 0 Urgent, 0 Monitor, 2 Good: "Tires", "Brakes" (both named in the narration) | Pass. Nothing invented. |
+
+Pass criteria (SPEC §12), judged from the screenshots:
+- All spoken findings captured: yes (13 of 13).
+- No invented findings: yes.
+- Severity matches thresholds: yes (2 mm Red, 7 mm Green, 8/32 Green, 11.6 V Red).
+- Arrows on the right part: 13 of 13 on target by eye (>= 90 % required).
+- Nothing rotated: yes. All frames upright.
+
+Observations (not bugs, for the final review):
+- Boxes around tires/wheels are tall and run off the bottom edge of the frame; the outline's bottom edge is then not visible. Readable, but a "tight box" nudge in the Pass 2 prompt may help.
+- The arrowhead now touches the box outline (outline moved outside the box in Task 15a); it still reads clearly.
+- Customer summaries mention thresholds ("above the 5/32nds threshold"); owner to decide whether that wording suits customers.
+- Xcode console output from the run was iOS system noise (pointer, LaunchServices, XPC, UIKit conversion messages); "Debug session ended with code 9: killed" is the app being stopped. No app errors, no key in the log.
+
+## 2026-12-19 — real iPhone clip (copied from the phone with `xcrun devicectl`)
+
+Clip: 25.4 s portrait 4K (3840×2160 with -90° rotation) .mov recorded on the owner's iPhone, 53 MB. The owner narrated defects that were NOT real (flat tire with a nail, cracked rear glass, fogged taillight) as a test of the app, so the frames are not expected to show a flat tire or a crack.
+
+| Check | Result |
+|---|---|
+| Export of 4K portrait source | 1280×720 coded with -90° rotation (displays 720×1280 upright); frames extracted upright (899×1600) |
+| Spoken findings | 3 of 3 captured (rear left tire, rear glass, right rear taillight), all Red/safety, transcripts match the narration |
+| Invented findings | none |
+| Pass 1 call time | 9.9 s for the 25 s clip (`gemini-4-hydrogen`, fps 1.0, thinking medium) |
+| Timestamps | whole seconds only (4, 15, 20): consistent with ~1 FPS sampling |
+| Pass 2 boxes | taillight: tight and correct; tire: whole tire; rear glass: whole frame (no visible defect to find) |
+
+Notes: the narrated defects were fictional, so on-target arrows cannot be judged for the tire and glass; the app reported what was said. Timestamp drift against a REAL defect is still untested (the 2-minute real-defect clip will tell).
+
+## 2026-12-19 — real iPhone walkaround, 90.7 s (copied from the phone with `xcrun devicectl`)
+
+Clip: 90.7 s (the owner remembered it as 2+ min) portrait 4K .mov, 174 MB, recorded on the owner's iPhone around a real car. Most of the narrated defects were made up by the owner as a test; real marks (scratches, rust spots, road tar) were also present.
+
+| Check | Result |
+|---|---|
+| Export | 4K portrait -> 1280×720 H.264 at ~10 Mbps with -90° rotation, 120 MB; frames upright |
+| Stage timings | saved at 13:09:27; compressed 13:09:41 (14 s); uploaded 13:09:46 (about 5 s for 120 MB on Wi-Fi); Pass 1 call 20.8 s, done 13:10:17; Pass 2 (11 frames, concurrency 2) and render done 13:10:38. About 71 s end to end for a 90 s clip |
+| Findings | 11, none dropped: 1 Red (front right tire bulge), 7 Yellow (cracked rear glass, rear door not closing fully, 5 scratch/rust/tar items), 3 Green (headlight "a little faded", brakes "a little rusted but fine", rear quarter window "seems fine even though the customer said it was leaking air") |
+| Invented findings | none: every finding has a matching narrated sentence in `tech_transcript` |
+| Timestamps | half-second values appeared (15.5, 48.5, 70.5, 77.5, 86.5) |
+| Pass 2 boxes | 10 of 11 placed. Thin boxes on the scratches (e.g. rear bumper mark), a box on the door gap, a tire box that runs off the right edge. Rear windshield: the model returned `found: false` (no crack is visible in the frame) and the app drew no arrow and kept the finding |
+| Arrow on a real mark | rear bumper mark: tiny box on the mark, arrow clear; door gap: box on the gap |
+
+Observations (not bugs): cosmetic "little scratch" items come back Yellow/maintenance, so seven Yellow items crowd the report (the system instruction says severity follows the mechanic's words when no threshold applies; a prompt tweak for cosmetic-only items is an owner decision). The honest `found: false` on the glass is the behaviour we want when the narrated defect is not visible.
+
+## Validation matrix (SPEC §12): first pass done, details above. Still open: real iPhone-recorded clips, fps 1.0 vs 2.0, timings and raw JSON from the container, a clip over 2 minutes.

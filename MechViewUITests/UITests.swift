@@ -1,0 +1,274 @@
+import XCTest
+
+/// Smoke tests for the report flow. Each test launches the app with a canned fixture
+/// (`-UITestFixture <name>`), so nothing here touches the network, the key or the photo library.
+@MainActor
+final class UITests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    // MARK: Tests
+
+    func testPlaygroundOpensOnLongPressOfHomeTitle() {
+        let app = launch(fixture: "report-mixed")
+        let title = app.descendants(matching: .any).matching(identifier: "home.title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "The Home title should be on screen")
+        title.press(forDuration: 1.5)
+
+        let playground = app.descendants(matching: .any).matching(identifier: "playground.root").firstMatch
+        XCTAssertTrue(playground.waitForExistence(timeout: 10), "A long press on the title opens the Playground")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "playground.instruction").firstMatch
+                .waitForExistence(timeout: 5),
+            "The system instruction editor is shown")
+        capture("playground-top")
+
+        // Pickers, steppers and the thinking control carry identifiers (Gemini 4 default: a level picker).
+        for id in ["playground.fpsStepper", "playground.pass1Thinking", "playground.pass2Thinking",
+                   "playground.mediaResolution", "playground.concurrency"] {
+            let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            nudgeUntil(app, element.exists)
+            XCTAssertTrue(element.exists, "\(id) should be on screen")
+        }
+
+        let rerun = app.descendants(matching: .any).matching(identifier: "playground.rerun").firstMatch
+        scrollUntil(app, rerun.exists)
+        XCTAssertTrue(rerun.exists, "Re-run Pass 1 is offered")
+
+        let findings = app.descendants(matching: .any).matching(identifier: "playground.findingCount").firstMatch
+        scrollUntil(app, findings.exists && findings.isHittable)
+        XCTAssertTrue(findings.exists, "The fixture run's last Pass 1 result is shown")
+        capture("playground-result")
+
+        // Reset all settings asks first; Cancel changes nothing.
+        let resetAll = app.buttons["playground.resetAll"]
+        scrollUntil(app, resetAll.exists && resetAll.isHittable)
+        XCTAssertTrue(resetAll.exists, "Reset all settings is offered")
+        resetAll.tap()
+        let confirm = app.descendants(matching: .any).matching(identifier: "playground.resetAllConfirm").firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "A confirmation is shown before resetting")
+        // Newer iOS shows it as a popover (dismissed by tapping outside), older as a sheet with Cancel.
+        let cancel = app.buttons["Cancel"]
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            app.otherElements["PopoverDismissRegion"].firstMatch.tap()
+        }
+        XCTAssertFalse(confirm.waitForExistence(timeout: 2), "Dismissing the confirmation resets nothing")
+        XCTAssertTrue(resetAll.waitForExistence(timeout: 5), "Still in the Playground after Cancel")
+
+        app.buttons["playground.done"].tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch.waitForExistence(timeout: 5),
+            "Done returns to Home")
+    }
+
+    func testHomeListShowsFixtureRun() {
+        let app = launch(fixture: "report-mixed")
+        let rows = app.buttons.matching(identifier: "home.runRow")
+        let row = rows.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The fixture run should be listed")
+        XCTAssertEqual(rows.count, 1, "Exactly one fixture run")
+        XCTAssertTrue(row.label.contains("3 findings"), "Row should show the finding count, got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Urgent"), "Row should show the worst severity, got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Ready"), "A finished run is Ready, got: \(row.label)")
+        // Fixture mode never shows the missing-key banner.
+        XCTAssertFalse(app.descendants(matching: .any)["home.keyBanner"].exists)
+        capture("home")
+    }
+
+    func testReportShowsCardsInSeverityOrder() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+
+        let cards = app.descendants(matching: .any).matching(identifier: "report.card")
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 10), "The report should show cards")
+        let first = cards.element(boundBy: 0)
+        XCTAssertTrue(first.staticTexts["Urgent"].exists, "The first card must be the red one")
+        XCTAssertTrue(first.staticTexts["Front brake pads"].exists)
+        XCTAssertTrue(first.images["Frame showing Front brake pads"].waitForExistence(timeout: 10),
+                      "The red card shows its annotated frame")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.exists,
+            "The counts header is shown")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.date").firstMatch.exists,
+            "The inspection date is shown")
+        XCTAssertTrue(first.staticTexts["Measured: 2 mm"].exists, "A spoken measurement is shown")
+
+        // The words the mechanic said open and close in place.
+        let words = first.buttons["Mechanic's words"]
+        XCTAssertTrue(words.exists, "Each card has a Mechanic's words disclosure")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.transcript").firstMatch.exists,
+            "The disclosure has an identifier")
+        let transcript = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Front pads are down to about two")).firstMatch
+        XCTAssertFalse(transcript.exists, "Collapsed by default")
+        words.tap()
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), "Tapping shows the transcript")
+        capture("report-top")
+
+        // The yellow card has no measured value and a very long summary.
+        let longSummary = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Both rear tires")).firstMatch
+        scrollUntil(app, longSummary.exists || cards.count == 3)
+        let yellow = cards.containing(.staticText, identifier: "Rear tires").firstMatch
+        XCTAssertTrue(yellow.waitForExistence(timeout: 5), "The yellow card should exist")
+        XCTAssertTrue(yellow.staticTexts["Monitor"].exists)
+        XCTAssertFalse(
+            yellow.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Measured")).firstMatch.exists,
+            "A nil measured value omits the line")
+        XCTAssertTrue(longSummary.exists, "The long customer summary should be on screen")
+
+        // Scroll to the end: the last card is the green one, and the screen stays up.
+        scrollUntil(app, cards.count == 3 && cards.element(boundBy: 2).staticTexts["Good"].exists)
+        XCTAssertEqual(cards.count, 3)
+        let last = cards.element(boundBy: 2)
+        XCTAssertTrue(last.staticTexts["Good"].exists, "The last card must be the green one")
+        XCTAssertTrue(last.staticTexts["Battery"].exists)
+        XCTAssertTrue(last.staticTexts["No arrow for this finding"].exists, "hasArrow == false shows the note")
+        XCTAssertFalse(first.staticTexts["No arrow for this finding"].exists, "The red card has an arrow")
+        XCTAssertEqual(app.state, .runningForeground, "The app survived scrolling the long report")
+        app.swipeUp()
+        app.swipeUp()
+        capture("report-bottom")
+    }
+
+    func testEmptyReportShowsNoFindingsMessage() {
+        let app = launch(fixture: "report-empty")
+        openFirstRun(in: app)
+
+        let empty = app.descendants(matching: .any).matching(identifier: "report.empty").firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 10), "An empty report should say so")
+        XCTAssertTrue(empty.label.contains("No issues were reported"), "Got: \(empty.label)")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "report.card").count, 0)
+        capture("empty")
+    }
+
+    func testFailedRunShowsReadableMessageAndRetryButton() {
+        let app = launch(fixture: "run-failed")
+        openFirstRun(in: app)
+
+        let status = app.staticTexts["processing.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Something went wrong")
+        let message = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "The Gemini service is rate-limiting this key")).firstMatch
+        XCTAssertTrue(message.exists, "The readable failure message should be on screen")
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable, "Retry must be tappable")
+        XCTAssertFalse(app.buttons["processing.openReport"].exists, "A failed run with no report has nothing to open")
+        capture("failed")
+
+        retry.tap()
+        let moved = expectation(
+            for: NSPredicate(format: "label != %@", "Something went wrong"), evaluatedWith: status)
+        wait(for: [moved], timeout: 10)
+        XCTAssertEqual(status.label, "Analyzing the video\u{2026}", "Retry resumes from the upload stage")
+        XCTAssertFalse(app.buttons["processing.retry"].exists, "The failure card goes away once the run restarts")
+        capture("failed-after-retry")
+    }
+
+    func testPartialRunShowsRetryBanner() {
+        let app = launch(fixture: "run-partial")
+        let row = app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("Partial"), "A partly failed run is marked Partial, got: \(row.label)")
+        row.tap()
+
+        let banner = app.staticTexts["Some arrows couldn't be placed."]
+        XCTAssertTrue(banner.waitForExistence(timeout: 10), "The partial banner should be shown")
+        XCTAssertTrue(app.buttons["processing.retry"].isHittable, "Retry must be tappable")
+        let openReport = app.buttons["processing.openReport"]
+        XCTAssertTrue(openReport.exists, "The partial report can still be opened")
+        capture("partial")
+
+        openReport.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.waitForExistence(timeout: 10),
+            "Open report shows the partial run's report")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "report.card").count, 2,
+            "The partial fixture's report has two findings")
+    }
+
+    func testBrokenReportShowsAnError() {
+        let app = launch(fixture: "report-broken")
+        openFirstRun(in: app)
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.error").firstMatch.waitForExistence(timeout: 10),
+            "A report that cannot be read shows an error, not a blank screen")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "report.card").count, 0)
+    }
+
+    func testMissingKeyShowsBannerAndDisablesImport() {
+        let app = launch(fixture: "key-missing")
+        let banner = app.descendants(matching: .any).matching(identifier: "home.keyBanner").firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 10), "The missing-key banner is shown")
+        XCTAssertTrue(banner.label.contains("API key"), "Got: \(banner.label)")
+        let newInspection = app.descendants(matching: .any).matching(identifier: "home.newInspection").firstMatch
+        XCTAssertTrue(newInspection.exists)
+        XCTAssertFalse(newInspection.isEnabled, "Importing is disabled without a key")
+        capture("key-banner")
+    }
+
+    // MARK: Helpers
+
+    private func launch(fixture: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestFixture", fixture]
+        app.launch()
+        return app
+    }
+
+    private func openFirstRun(in app: XCUIApplication) {
+        let row = app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The fixture run should be listed")
+        row.tap()
+    }
+
+    /// Swipes up (at most 8 times) until `condition` holds. The condition is re-read after each swipe.
+    private func scrollUntil(_ app: XCUIApplication, _ condition: @autoclosure () -> Bool) {
+        var swipes = 0
+        while !condition() && swipes < 8 {
+            app.swipeUp()
+            swipes += 1
+        }
+    }
+
+    /// Drags up by about a third of the screen (at most 20 times) until `condition` holds. A full swipe
+    /// jumps over rows of a lazily built `Form`, so rows deep in the Playground are found in small steps.
+    private func nudgeUntil(_ app: XCUIApplication, _ condition: @autoclosure () -> Bool) {
+        var nudges = 0
+        while !condition() && nudges < 20 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            nudges += 1
+        }
+    }
+
+    /// Attaches a screenshot to the result, and writes it as `<dir>/<test>-<label>.png` when
+    /// `MECHVIEW_SCREENSHOT_DIR` is set.
+    private func capture(_ label: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = label
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        guard let dir = ProcessInfo.processInfo.environment["MECHVIEW_SCREENSHOT_DIR"], !dir.isEmpty else { return }
+        let testName = name.split(separator: " ").last.map { String($0.dropLast()) } ?? "test"
+        let folder = URL(fileURLWithPath: dir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try shot.pngRepresentation.write(to: folder.appendingPathComponent("\(testName)-\(label).png"))
+        } catch {
+            XCTFail("Could not write the screenshot: \(error)")
+        }
+    }
+}

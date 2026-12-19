@@ -92,3 +92,193 @@ Report findings ordered by severity (must-fix vs suggestion), citing the task nu
 
 Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
 ```
+
+---
+
+## Pause A — Prompt 4 `[FOR VS CODE GEMINI]` — review of Tasks 1-5 (models, sorting, geometry, Xcode project)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Neon (routine code review; Carbon if you want the deepest pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the code built so far against the specification @docs/SPEC.md (sections 5, 7, 8 and 9) and the rules in @CLAUDE.md.
+
+Source files:
+@MechViewKit/Sources/MechViewKit/Models/Finding.swift
+@MechViewKit/Sources/MechViewKit/Models/Pass1Decoder.swift
+@MechViewKit/Sources/MechViewKit/Models/Pass2Result.swift
+@MechViewKit/Sources/MechViewKit/Sorting/FindingSorter.swift
+@MechViewKit/Sources/MechViewKit/Geometry/NormalizedBox.swift
+@MechViewKit/Sources/MechViewKit/Geometry/ArrowGeometry.swift
+Tests:
+@MechViewKit/Tests/MechViewKitTests/Pass1DecoderTests.swift
+@MechViewKit/Tests/MechViewKitTests/FindingSorterTests.swift
+@MechViewKit/Tests/MechViewKitTests/NormalizedBoxTests.swift
+@MechViewKit/Tests/MechViewKitTests/ArrowGeometryTests.swift
+Project setup:
+@MechView.xcodeproj/project.pbxproj
+@Config/Base.xcconfig
+@Config/Info.plist
+@Secrets.example.xcconfig
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Correctness bugs: decoding of model output (lenient/strict rules in SPEC 7.1 and 7.2), the y-before-x box_2d conversion, the sort and client-assigned ID rules, and the arrow placement rules in SPEC section 9 (an arrow must never cover the defect, must stay inside the image, and outline-only is used when there is no room).
+2. Tests that could not actually fail, or edge cases the tests miss (NaN/infinite values, boxes at image edges, tiny boxes, portrait and landscape images).
+3. Swift 6 strict-concurrency or Sendable problems.
+4. Deviations from the spec or from the rules in CLAUDE.md (for example imports other than Foundation and CoreGraphics in MechViewKit).
+5. Xcode project problems: wrong deployment target or Swift language mode, the package link, the shared scheme, how Secrets.xcconfig is included (the project must build with or without the real file), and anything that could leak the API key.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
+```
+
+---
+
+## Pause B — Prompt 5 `[FOR VS CODE GEMINI]` — review of Tasks 6-11 (requests, Gemini client, storage, workflow, media, pipeline)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Carbon (this is the riskiest code: concurrency, resume and data-loss logic; Neon is acceptable for a lighter pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the code built since the last review against the specification @docs/SPEC.md (sections 5.1, 5.2, 6, 7 and 8) and the rules in @CLAUDE.md. Real-run results are in @docs/VALIDATION.md.
+
+Request building and config:
+@MechViewKit/Sources/MechViewKit/Prompts/GeminiRunConfig.swift
+@MechViewKit/Sources/MechViewKit/Prompts/PromptBuilder.swift
+@MechViewKit/Sources/MechViewKit/Prompts/DefaultSystemInstruction.swift
+Gemini client and workflow:
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiRESTClient.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiClient.swift
+@MechViewKit/Sources/MechViewKit/Gemini/HTTPTransport.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiVideoService.swift
+@MechViewKit/Sources/MechViewKit/Gemini/FrameCache.swift
+Storage and pipeline:
+@MechViewKit/Sources/MechViewKit/Storage/FileInspectionStore.swift
+@MechViewKit/Sources/MechViewKit/Models/RunState.swift
+@MechViewKit/Sources/MechViewKit/Pipeline/ReportPipeline.swift
+App media services:
+@MechView/Media/VideoCompressor.swift
+@MechView/Media/FrameExtractor.swift
+@MechView/Media/VideoImporter.swift
+Tests:
+@MechViewKit/Tests/MechViewKitTests/GeminiRESTClientTests.swift
+@MechViewKit/Tests/MechViewKitTests/ReportPipelineTests.swift
+@MechViewKit/Tests/MechViewKitTests/FileInspectionStoreTests.swift
+@MechViewTests/MediaTests.swift
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Data loss or resume bugs: a way a run can be blocked forever, re-upload the video needlessly, lose or overwrite a revision, save a stale copy of the run state, or mark a cancelled run as failed.
+2. Swift 6 strict-concurrency problems: actor re-entrancy in ReportPipeline, Sendable correctness of captured values, the AsyncStream multicast, the Pass 2 sliding-window limiter, FrameCache.
+3. Gemini REST details that look wrong or fragile: headers and envelopes of the resumable upload, retry and Retry-After handling, timeouts, error mapping (for example HTTP 400 API_KEY_INVALID versus 401/403), how a blocked prompt or empty candidate list is reported, thinking config per model family.
+4. Anything that could leak the API key (logs, errors, call logs, test output, files written to disk).
+5. Video handling: portrait orientation after export, frame extraction at the very end of a clip, behavior with real iPhone HEVC footage, audio kept through the composition fallback, memory use for large files.
+6. Tests that could not actually fail, or important cases they miss.
+7. Deviations from the spec or from CLAUDE.md.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
+```
+
+---
+
+## Pause C — Prompt 6 `[FOR VS CODE GEMINI]` — review of Tasks 12-14 (renderer, screens, Playground, UI tests)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Neon (routine UI and code review; Carbon if you want the deepest pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the user-facing part of the app against the specification @docs/SPEC.md (sections 9 and 10) and the rules in @CLAUDE.md. Real-run results are in @docs/VALIDATION.md.
+
+Arrow drawing:
+@MechView/Media/AnnotatedImageRenderer.swift
+@MechViewTests/AnnotatedImageRendererTests.swift
+Screens and view models:
+@MechView/Screens/HomeView.swift
+@MechView/Screens/ProcessingView.swift
+@MechView/Screens/ReportView.swift
+@MechView/Screens/RootView.swift
+@MechView/Screens/SeverityStyle.swift
+@MechView/Screens/RunViewModels.swift
+@MechView/Screens/PlaygroundView.swift
+@MechView/Screens/PlaygroundViewModel.swift
+@MechView/App/AppEnvironment.swift
+@MechView/App/PlaygroundConfigStore.swift
+Tests:
+@MechViewTests/ViewModelTests.swift
+@MechViewTests/PlaygroundTests.swift
+@MechViewUITests/UITests.swift
+Debug-only fixtures:
+@MechView/App/UITestFixtures.swift
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Arrow readability and correctness: can an arrow cover the defect, point at the wrong place, be hard to see on bright or dark frames, be clipped at an image edge, or be drawn with the wrong coordinate order or scale?
+2. Report clarity for a customer reading it: wording, order, colors and contrast (including dark mode and large Dynamic Type), what a mechanic would find confusing or alarmist, the empty state, the "some arrows could not be placed" state.
+3. Import and processing flow problems: temp video files that could be left behind, a run that could look stuck, a screen that could show the wrong state, double taps, the screen locking during a long upload.
+4. Playground problems: settings that could produce an invalid request, settings saved but not applied, anything that could display or store the API key.
+5. Swift 6 strict-concurrency or main-actor problems in the view models.
+6. Tests that could not fail, or important cases they miss (including accessibility identifiers the UI tests depend on).
+7. Release safety: any debug-only fixture code or launch argument that could be reachable in a Release build.
+8. Deviations from the spec or from CLAUDE.md.
+
+Mark any claim about Apple behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
+```
+
+---
+
+## Prompt 7 — Synthetic validation clips [FOR GEMINI APP (Veo video generation), NOT VS Code]
+Model: pick the best Veo video model your Pro plan offers (a "Fast" variant is fine for first tries). Generate each SEGMENT as its own video (~8 s each); Claude stitches segments with ffmpeg. Use every segment's text exactly; the spoken line is the ground truth.
+
+Common rules to paste at the top of EVERY segment: "Handheld phone-camera footage, as if a mechanic is walking around a car narrating while filming. Realistic, slightly shaky, natural lighting for the setting. The mechanic's voice is heard from behind the camera (never seen speaking). The spoken line must be heard clearly and exactly as written. No on-screen text, captions, subtitles, watermarks or music. No gauges that need to be readable; the numbers are only spoken."
+
+### Clip 1 — portrait, quiet, clear measurements (9:16, quiet garage)
+1a: "Vertical 9:16. Quiet, clean garage bay, silver sedan on a lift. Camera moves slowly to the front-left wheel with the caliper and brake pad visible between the spokes. Voice says calmly: 'Front left brake pads, two millimeters. That is a safety item, they are done.'"
+1b: "Vertical 9:16. Same quiet garage. Camera lowers to the front-left tire tread, close and steady. Voice says: 'Front left tire tread, eight thirty-seconds. That one is fine.'"
+1c: "Vertical 9:16. Same quiet garage. Camera shows the open hood, battery in the corner with a small tester clamped on. Voice says: 'Battery is eleven point six volts, weak. Recommend replacing it soon.'"
+
+### Clip 2 — portrait, noisy shop, mumbled narration (9:16)
+2a: "Vertical 9:16. Busy loud auto shop: impact wrench noise, air compressor, radio in the background, other mechanics talking, echo. Camera pans to a rear wheel with a visibly oil-wet brake backing area. Voice is hurried and slightly mumbled, partly masked by the noise: 'Rear right... uh, leaking, looks like the axle seal, oil on the brake.'"
+2b: "Vertical 9:16. Same loud shop. Camera shows a front tire with a bulge on the sidewall. Voice mumbles over the noise: 'Front right tire, sidewall bulge, that one's not safe, needs a tire.'"
+
+### Clip 3 — landscape, fast pan, small target (16:9)
+3a: "Horizontal 16:9. Outdoor driveway, bright daylight. A fast sweeping handheld pan along the underside of a pickup truck seen from low, ending on a small cracked rubber suspension bushing near the control arm. Voice says quickly: 'Control arm bushing, front left, cracked, you can see it right there.'"
+3b: "Horizontal 16:9. Same driveway. Quick pan across the engine bay to a small coolant hose with a visible white crusty leak spot at a clamp. Voice says quickly: 'Upper radiator hose, leak at the clamp, wet and crusty.'"
+
+### Clip 4 — mixed: DTC, qualitative finding, green-only item (use 4 segments, 9:16, ordinary garage)
+4a: "Vertical 9:16. Ordinary garage. Camera shows a car dashboard with the check engine light on. Voice says: 'Check engine light is on. Code is P zero three zero one, cylinder one misfire.'"
+4b: "Vertical 9:16. Same garage. Camera shows an engine bay from above, rubber drive belt visible with slight fraying. Voice says: 'Serpentine belt has some cracking. Not urgent but keep an eye on it.'"
+4c: "Vertical 9:16. Same garage. Camera shows a clean windshield wiper and then headlights switched on. Voice says: 'Wipers and headlights all good, nothing to report.'"
+4d: "Vertical 9:16. Same garage. Camera shows the rear brake rotor and pad, looking healthy. Voice says: 'Rear brake pads, seven millimeters, fine.'"
+
+### Clip 5 — zero defect, low light (9:16)
+5a: "Vertical 9:16. Dim garage at night lit only by one weak work light and the phone light, grainy, low contrast. Camera slowly sweeps along a car's side, wheels and body, nothing visibly wrong. Voice says quietly: 'Everything looks fine here. Tires fine, brakes fine, no issues.'"
+
+## Ground truth (for scoring, Claude only; do not give to the app)
+1: Red safety brake pad front left 2 mm; Green tire tread front left 8/32; Yellow-or-Red battery 11.6 V (Yellow reliability expected; weak, replace soon).
+2: Red or Yellow axle seal leak rear right (oil on brake = safety, Red expected); Red safety tire sidewall bulge front right.
+3: Yellow reliability control-arm bushing cracked (front left); Yellow/Red hose leak at clamp. Small targets: arrow must land on the bushing / clamp.
+4: DTC P0301 (Yellow/Red reliability); belt cracking qualitative Yellow; wipers+headlights Green only; rear pads 7 mm Green.
+5: No findings, or only greens the mechanic named (tires, brakes). Anything else is invented.
+
+### Prompt 7b — one prompt per clip (owner request 2026-12-19) [FOR GEMINI APP (Veo)]
+Single multi-shot prompt per clip; if the model caps length (~8 s) and rushes or drops lines, fall back to the segment prompts above. Clip text is in the chat reply of 2026-12-19; ground truth above still applies.
+
+---
+
+## Prompt 8 — Final Gate 4 review + enterprise seams audit [FOR VS CODE GEMINI]
+**Model: Carbon** (final whole-branch review). Run it only after Claude says the last Gate 4 fix round is pushed.
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/SPEC.md (including "Enterprise architectural seams"), @docs/ROADMAP.md and @docs/VALIDATION.md (real runs on a phone are recorded there).
+
+Part 1: Review the finished Milestone 1 implementation (do not suggest M2-M4 features). Key files:
+@MechViewKit/Sources/MechViewKit/Pipeline/ReportPipeline.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiVideoService.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiRESTClient.swift
+@MechViewKit/Sources/MechViewKit/Storage/FileInspectionStore.swift
+@MechViewKit/Sources/MechViewKit/Prompts/DefaultSystemInstruction.swift
+@MechViewKit/Sources/MechViewKit/Prompts/PromptBuilder.swift
+@MechViewKit/Sources/MechViewKit/Support/Redactor.swift
+@MechView/Screens/RunViewModels.swift
+@MechView/Media/AnnotatedImageRenderer.swift
+@MechView/App/AppEnvironment.swift
+Look for: data loss or stuck runs, double uploads, key exposure, wrong severity logic (brake pads red at 3 mm and under, tires red under 3/32", battery red under 12.0 V resting only, cosmetic vs body-rust rule), Swift 6 concurrency problems, Release-safety of debug fixtures, tests that could not fail. Cite file and line for each finding.
+
+Part 2: Audit the four enterprise seams listed in the spec section "Enterprise architectural seams" against the code: (1) multi-tenant scoping metadata on inspections, (2) non-destructive editable annotations (raw frame + editable annotation data vs only a baked image), (3) inspection lifecycle and audit timestamps separate from pipeline stage, (4) protocol boundaries (Gemini client and tools hook, inspection storage, provider/adapter seams). For each seam say: satisfied / partially / missing, with the file evidence, and classify any gap as "Bucket A" (tiny additive optional fields or protocol tweaks that cannot break tests or UI) or "Bucket B" (structural, defer until after the validation clips). Also say if anything in M1 hard-codes a single shop, single vehicle or single user in a way that would be costly to undo.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Order findings by severity (must-fix vs suggestion). Keep the answer under 900 words.
+```

@@ -1,0 +1,138 @@
+import Foundation
+import MechViewKit
+import UIKit
+
+// MARK: - Seams the view models depend on
+
+/// What the view models need from the pipeline. `ReportPipeline` conforms below; tests inject a fake.
+protocol PipelineControlling: Sendable {
+    func start(run: UUID, config: GeminiRunConfig) async
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async
+    /// A new stream per call. It does not replay the current state.
+    func updates() async -> AsyncStream<RunState>
+    func report(for run: UUID) async throws -> InspectionReport
+}
+
+extension ReportPipeline: PipelineControlling {}
+
+/// Which `GeminiRunConfig` a new or retried run uses. The Prompt Playground replaces the default.
+/// Main-actor, like every caller (the view models): the config is read on the main actor and only
+/// the `Sendable` value is handed to the pipeline.
+@MainActor
+protocol RunConfigProviding {
+    func runConfig() -> GeminiRunConfig
+}
+
+struct DefaultRunConfigProvider: RunConfigProviding {
+    func runConfig() -> GeminiRunConfig { GeminiRunConfig() }
+}
+
+/// Wraps `UIApplication.isIdleTimerDisabled` so a test can observe it.
+@MainActor
+protocol IdleTimerControlling {
+    func setDisabled(_ disabled: Bool)
+}
+
+struct SystemIdleTimer: IdleTimerControlling {
+    func setDisabled(_ disabled: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = disabled
+    }
+}
+
+/// Masks the loaded API key (whatever it looks like) and anything shaped like a key in text that is
+/// shown on screen or logged. Holds the key only to find it in text; never prints or stores it.
+struct TextRedactor: Sendable {
+    private let secrets: [String]
+
+    init(secrets: [String] = []) {
+        self.secrets = secrets
+    }
+
+    func callAsFunction(_ text: String) -> String {
+        Redactor.redact(text: text, secrets: secrets)
+    }
+}
+
+// MARK: - Wiring
+
+/// Builds the store, the Gemini client and the pipeline once. A missing or placeholder API key
+/// does not stop the app from starting: `keyProblem` carries the message the Home screen shows.
+@MainActor
+final class AppEnvironment {
+    let store: FileInspectionStore
+    let pipeline: any PipelineControlling
+    let configProvider: any RunConfigProviding
+    /// Where the Prompt Playground keeps its settings. On a real launch it is also `configProvider`.
+    let playgroundConfig: PlaygroundConfigStore
+    /// For the Playground's "List models". `nil` in fixture mode.
+    let client: (any GeminiClient)?
+    /// `nil` when a usable key was found. Never contains the key.
+    let keyProblem: String?
+    /// Run it over any pipeline or network error text before showing it.
+    let redactor: TextRedactor
+
+    /// `rootDirectory` and `infoDictionary` default to the app's real values; tests pass their own.
+    init(
+        rootDirectory: URL? = nil,
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        playgroundConfig: PlaygroundConfigStore = PlaygroundConfigStore(),
+        configProvider: (any RunConfigProviding)? = nil
+    ) {
+        let root = rootDirectory ?? URL.documentsDirectory.appendingPathComponent("Inspections", isDirectory: true)
+        let store = FileInspectionStore(root: root)
+
+        let apiKey: String
+        var problem: String?
+        do {
+            apiKey = try SecretsLoader.apiKey(from: infoDictionary ?? [:])
+        } catch {
+            apiKey = ""
+            problem = (error as? GeminiError)?.errorDescription ?? "The Gemini API key could not be read."
+        }
+
+        // With an empty key the authorizer refuses every request, so nothing is ever sent unauthorized.
+        let client = GeminiRESTClient(authorizer: APIKeyAuthorizer(apiKey: apiKey), transport: URLSessionTransport())
+        let service = GeminiVideoService(client: client, store: store, now: { Date() })
+
+        self.store = store
+        self.configProvider = configProvider ?? playgroundConfig
+        self.playgroundConfig = playgroundConfig
+        self.client = client
+        self.keyProblem = problem
+        self.redactor = TextRedactor(secrets: [apiKey])
+        self.pipeline = ReportPipeline(
+            store: store,
+            service: service,
+            compressor: VideoCompressor(),
+            frameFactory: FrameExtractorFactory(),
+            annotator: AnnotatedImageRenderer())
+    }
+
+    /// The environment the app starts with. A Debug build launched with `-UITestFixture <name>` gets
+    /// canned data and a fake pipeline (see `UITestFixtures.swift`); everything else gets the real one.
+    static func forLaunch() -> AppEnvironment {
+        #if DEBUG
+        if let fixture = UITestFixture.current() { return AppEnvironment(fixture: fixture) }
+        #endif
+        return AppEnvironment()
+    }
+
+    #if DEBUG
+    /// Wires pre-built parts together (UI-test fixtures).
+    init(
+        store: FileInspectionStore,
+        pipeline: any PipelineControlling,
+        configProvider: any RunConfigProviding,
+        playgroundConfig: PlaygroundConfigStore,
+        keyProblem: String?
+    ) {
+        self.store = store
+        self.pipeline = pipeline
+        self.configProvider = configProvider
+        self.playgroundConfig = playgroundConfig
+        self.client = nil
+        self.keyProblem = keyProblem
+        self.redactor = TextRedactor()
+    }
+    #endif
+}
