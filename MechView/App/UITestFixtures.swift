@@ -21,6 +21,10 @@ enum UITestFixture: String, Sendable {
     case runFailed = "run-failed"
     /// One run that failed while drawing callouts, with a report that is missing some arrows.
     case runPartial = "run-partial"
+    /// One finished run whose report file is missing, so the report screen shows its error.
+    case reportBroken = "report-broken"
+    /// No runs and no usable API key: Home shows the key banner and import is disabled.
+    case keyMissing = "key-missing"
 
     static let launchArgument = "-UITestFixture"
 
@@ -48,7 +52,8 @@ extension AppEnvironment {
             pipeline: FixturePipeline(store: store, fixture: fixture),
             configProvider: DefaultRunConfigProvider(),
             playgroundConfig: playgroundConfig,
-            keyProblem: nil)
+            keyProblem: fixture == .keyMissing
+                ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil)
     }
 }
 
@@ -160,6 +165,16 @@ enum FixtureBuilder {
                 state.failedStage = .uploading
                 state.failureMessage = "The Gemini service is rate-limiting this key. Wait a minute and tap Retry."
                 try await store.save(state)
+                return [:]
+
+            case .reportBroken:
+                var state = base
+                state.findingCount = 2
+                state.worstSeverity = .red
+                try await store.save(state)
+                return [:]
+
+            case .keyMissing:
                 return [:]
 
             case .runPartial:

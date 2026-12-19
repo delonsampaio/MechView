@@ -25,6 +25,14 @@ final class UITests: XCTestCase {
             "The system instruction editor is shown")
         capture("playground-top")
 
+        // Pickers, steppers and the thinking control carry identifiers (Gemini 4 default: a level picker).
+        for id in ["playground.fpsStepper", "playground.pass1Thinking", "playground.pass2Thinking",
+                   "playground.mediaResolution", "playground.concurrency"] {
+            let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            nudgeUntil(app, element.exists)
+            XCTAssertTrue(element.exists, "\(id) should be on screen")
+        }
+
         let rerun = app.descendants(matching: .any).matching(identifier: "playground.rerun").firstMatch
         scrollUntil(app, rerun.exists)
         XCTAssertTrue(rerun.exists, "Re-run Pass 1 is offered")
@@ -34,6 +42,23 @@ final class UITests: XCTestCase {
         XCTAssertTrue(findings.exists, "The fixture run's last Pass 1 result is shown")
         capture("playground-result")
 
+        // Reset all settings asks first; Cancel changes nothing.
+        let resetAll = app.buttons["playground.resetAll"]
+        scrollUntil(app, resetAll.exists && resetAll.isHittable)
+        XCTAssertTrue(resetAll.exists, "Reset all settings is offered")
+        resetAll.tap()
+        let confirm = app.descendants(matching: .any).matching(identifier: "playground.resetAllConfirm").firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "A confirmation is shown before resetting")
+        // Newer iOS shows it as a popover (dismissed by tapping outside), older as a sheet with Cancel.
+        let cancel = app.buttons["Cancel"]
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            app.otherElements["PopoverDismissRegion"].firstMatch.tap()
+        }
+        XCTAssertFalse(confirm.waitForExistence(timeout: 2), "Dismissing the confirmation resets nothing")
+        XCTAssertTrue(resetAll.waitForExistence(timeout: 5), "Still in the Playground after Cancel")
+
         app.buttons["playground.done"].tap()
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch.waitForExistence(timeout: 5),
@@ -42,11 +67,10 @@ final class UITests: XCTestCase {
 
     func testHomeListShowsFixtureRun() {
         let app = launch(fixture: "report-mixed")
-        let row = app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch
+        let rows = app.buttons.matching(identifier: "home.runRow")
+        let row = rows.firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "The fixture run should be listed")
-        XCTAssertEqual(
-            app.descendants(matching: .any).matching(identifier: "home.runRow").count, 1,
-            "Exactly one fixture run")
+        XCTAssertEqual(rows.count, 1, "Exactly one fixture run")
         XCTAssertTrue(row.label.contains("3 findings"), "Row should show the finding count, got: \(row.label)")
         XCTAssertTrue(row.label.contains("Urgent"), "Row should show the worst severity, got: \(row.label)")
         XCTAssertTrue(row.label.contains("Ready"), "A finished run is Ready, got: \(row.label)")
@@ -66,6 +90,25 @@ final class UITests: XCTestCase {
         XCTAssertTrue(first.staticTexts["Front brake pads"].exists)
         XCTAssertTrue(first.images["Frame showing Front brake pads"].waitForExistence(timeout: 10),
                       "The red card shows its annotated frame")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.exists,
+            "The counts header is shown")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.date").firstMatch.exists,
+            "The inspection date is shown")
+        XCTAssertTrue(first.staticTexts["Measured: 2 mm"].exists, "A spoken measurement is shown")
+
+        // The words the mechanic said open and close in place.
+        let words = first.buttons["Mechanic's words"]
+        XCTAssertTrue(words.exists, "Each card has a Mechanic's words disclosure")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.transcript").firstMatch.exists,
+            "The disclosure has an identifier")
+        let transcript = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Front pads are down to about two")).firstMatch
+        XCTAssertFalse(transcript.exists, "Collapsed by default")
+        words.tap()
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), "Tapping shows the transcript")
         capture("report-top")
 
         // The yellow card has no measured value and a very long summary.
@@ -75,7 +118,9 @@ final class UITests: XCTestCase {
         let yellow = cards.containing(.staticText, identifier: "Rear tires").firstMatch
         XCTAssertTrue(yellow.waitForExistence(timeout: 5), "The yellow card should exist")
         XCTAssertTrue(yellow.staticTexts["Monitor"].exists)
-        XCTAssertTrue(yellow.staticTexts["Measured: \u{2014}"].exists, "A nil measured value shows a dash")
+        XCTAssertFalse(
+            yellow.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Measured")).firstMatch.exists,
+            "A nil measured value omits the line")
         XCTAssertTrue(longSummary.exists, "The long customer summary should be on screen")
 
         // Scroll to the end: the last card is the green one, and the screen stays up.
@@ -84,8 +129,8 @@ final class UITests: XCTestCase {
         let last = cards.element(boundBy: 2)
         XCTAssertTrue(last.staticTexts["Good"].exists, "The last card must be the green one")
         XCTAssertTrue(last.staticTexts["Battery"].exists)
-        XCTAssertTrue(last.staticTexts["Arrow not placed"].exists, "hasArrow == false shows the note")
-        XCTAssertFalse(first.staticTexts["Arrow not placed"].exists, "The red card has an arrow")
+        XCTAssertTrue(last.staticTexts["No arrow for this finding"].exists, "hasArrow == false shows the note")
+        XCTAssertFalse(first.staticTexts["No arrow for this finding"].exists, "The red card has an arrow")
         XCTAssertEqual(app.state, .runningForeground, "The app survived scrolling the long report")
         app.swipeUp()
         app.swipeUp()
@@ -98,7 +143,7 @@ final class UITests: XCTestCase {
 
         let empty = app.descendants(matching: .any).matching(identifier: "report.empty").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 10), "An empty report should say so")
-        XCTAssertTrue(empty.label.contains("No findings were detected"), "Got: \(empty.label)")
+        XCTAssertTrue(empty.label.contains("No issues were reported"), "Got: \(empty.label)")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "report.card").count, 0)
         capture("empty")
     }
@@ -138,8 +183,37 @@ final class UITests: XCTestCase {
         let banner = app.staticTexts["Some arrows couldn't be placed."]
         XCTAssertTrue(banner.waitForExistence(timeout: 10), "The partial banner should be shown")
         XCTAssertTrue(app.buttons["processing.retry"].isHittable, "Retry must be tappable")
-        XCTAssertTrue(app.buttons["processing.openReport"].exists, "The partial report can still be opened")
+        let openReport = app.buttons["processing.openReport"]
+        XCTAssertTrue(openReport.exists, "The partial report can still be opened")
         capture("partial")
+
+        openReport.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.waitForExistence(timeout: 10),
+            "Open report shows the partial run's report")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "report.card").count, 2,
+            "The partial fixture's report has two findings")
+    }
+
+    func testBrokenReportShowsAnError() {
+        let app = launch(fixture: "report-broken")
+        openFirstRun(in: app)
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.error").firstMatch.waitForExistence(timeout: 10),
+            "A report that cannot be read shows an error, not a blank screen")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "report.card").count, 0)
+    }
+
+    func testMissingKeyShowsBannerAndDisablesImport() {
+        let app = launch(fixture: "key-missing")
+        let banner = app.descendants(matching: .any).matching(identifier: "home.keyBanner").firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 10), "The missing-key banner is shown")
+        XCTAssertTrue(banner.label.contains("API key"), "Got: \(banner.label)")
+        let newInspection = app.descendants(matching: .any).matching(identifier: "home.newInspection").firstMatch
+        XCTAssertTrue(newInspection.exists)
+        XCTAssertFalse(newInspection.isEnabled, "Importing is disabled without a key")
+        capture("key-banner")
     }
 
     // MARK: Helpers
@@ -163,6 +237,18 @@ final class UITests: XCTestCase {
         while !condition() && swipes < 8 {
             app.swipeUp()
             swipes += 1
+        }
+    }
+
+    /// Drags up by about a third of the screen (at most 20 times) until `condition` holds. A full swipe
+    /// jumps over rows of a lazily built `Form`, so rows deep in the Playground are found in small steps.
+    private func nudgeUntil(_ app: XCUIApplication, _ condition: @autoclosure () -> Bool) {
+        var nudges = 0
+        while !condition() && nudges < 20 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            nudges += 1
         }
     }
 
