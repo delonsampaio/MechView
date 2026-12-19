@@ -481,10 +481,10 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         }
     }
 
-    @Test func forbiddenOnAFileStaysHTTPErrorOtherForbiddenIsUnauthorized() async throws {
+    @Test func forbiddenOnAFileIsFileUnavailableOtherForbiddenIsUnauthorized() async throws {
         let body = #"{"error":{"code":403,"message":"You do not have permission to access the File abc123 or it may not exist.","status":"PERMISSION_DENIED"}}"#
         let (client, _, _) = makeClient([.response(403, body, [:])])
-        await #expect(throws: GeminiError.http(403, body)) {
+        await #expect(throws: GeminiError.fileUnavailable(403, body)) {
             try await client.file(named: "files/abc123")
         }
         let (other, _, _) = makeClient([.response(403, #"{"error":{"code":403,"status":"PERMISSION_DENIED"}}"#, [:])])
@@ -493,11 +493,14 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         }
     }
 
-    @Test func forbiddenUsesErrorReasonAndStatusBeforeTheWordFile() async throws {
-        // Reasons that name a key or service problem are a key problem, even if the message says "file".
+    @Test func reasonsOverrideTheWordFileOnlyForKeyAndQuotaProblems() async throws {
+        // The message says "file", but the reason names a key, service or access problem: not a file error.
         let keyProblem = [
             #"{"error":{"code":403,"message":"Requests to this file API are blocked.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_SERVICE_BLOCKED"}]}}"#,
+            #"{"error":{"code":403,"message":"API key not valid for File access.","status":"PERMISSION_DENIED","details":[{"reason":"API_KEY_INVALID"}]}}"#,
             #"{"error":{"code":403,"message":"The file service is disabled.","status":"PERMISSION_DENIED","details":[{"reason":"SERVICE_DISABLED"}]}}"#,
+            #"{"error":{"code":403,"message":"Consumer cannot read the File.","status":"PERMISSION_DENIED","details":[{"reason":"CONSUMER_SUSPENDED"}]}}"#,
+            #"{"error":{"code":403,"message":"Bad token for File.","status":"PERMISSION_DENIED","details":[{"reason":"ACCESS_TOKEN_EXPIRED"}]}}"#,
         ]
         for body in keyProblem {
             let (client, _, _) = makeClient([.response(403, body, [:])])
@@ -505,31 +508,52 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
                 try await client.file(named: "files/abc123")
             }
         }
-        // A NOT_FOUND status, or a reason that names a file, is a file error with no "file" in the message.
+        let quota = #"{"error":{"code":403,"message":"File quota used up.","status":"PERMISSION_DENIED","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}"#
+        let (quotaClient, _, _) = makeClient([.response(403, quota, [:])])
+        await #expect(throws: GeminiError.quotaExhausted) {
+            try await quotaClient.file(named: "files/abc123")
+        }
+    }
+
+    @Test func fileMessageStaysAPositiveSignalWhateverTheReason() async throws {
+        // A file-gone 403 whose reason is generic (or unrelated) still counts as a file error.
         let fileProblem = [
+            #"{"error":{"code":403,"message":"You do not have permission to access the File abc or it may not exist.","status":"PERMISSION_DENIED","details":[{"reason":"FORBIDDEN"}]}}"#,
+            #"{"error":{"code":403,"message":"No access to File abc.","status":"PERMISSION_DENIED","details":[{"@type":"x"}]}}"#,
+            #"{"error":{"code":403,"message":"No access to File abc.","status":"PERMISSION_DENIED"}}"#,
+            // No file in the message: the status or a file/not-found reason says it.
             #"{"error":{"code":403,"message":"Resource is gone.","status":"NOT_FOUND"}}"#,
             #"{"error":{"code":403,"message":"Resource is gone.","status":"PERMISSION_DENIED","details":[{"reason":"FILE_NOT_ACCESSIBLE"}]}}"#,
             #"{"error":{"code":403,"message":"Resource is gone.","status":"PERMISSION_DENIED","details":[{"reason":"RESOURCE_NOT_FOUND"}]}}"#,
         ]
         for body in fileProblem {
             let (client, _, _) = makeClient([.response(403, body, [:])])
-            await #expect(throws: GeminiError.http(403, body), "\(body)") {
+            await #expect(throws: GeminiError.fileUnavailable(403, body), "\(body)") {
                 try await client.file(named: "files/abc123")
             }
         }
-        // Details with no reason at all fall back to the message text.
-        let noReason = #"{"error":{"code":403,"message":"No access to File abc.","status":"PERMISSION_DENIED","details":[{"@type":"x"}]}}"#
-        let (client, _, _) = makeClient([.response(403, noReason, [:])])
-        await #expect(throws: GeminiError.http(403, noReason)) {
-            try await client.file(named: "files/abc123")
+        // 403 with nothing about a file, generic reason or none, is a key problem.
+        for body in [
+            #"{"error":{"code":403,"message":"Permission denied.","status":"PERMISSION_DENIED","details":[{"reason":"FORBIDDEN"}]}}"#,
+            #"{"error":{"code":403,"status":"PERMISSION_DENIED"}}"#,
+        ] {
+            let (client, _, _) = makeClient([.response(403, body, [:])])
+            await #expect(throws: GeminiError.unauthorized, "\(body)") {
+                try await client.generate(model: "m", body: Data("{}".utf8))
+            }
         }
     }
 
-    @Test func notFoundStaysHTTPError() async throws {
-        let body = #"{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}"#
-        let (client, _, _) = makeClient([.response(404, body, [:])])
-        await #expect(throws: GeminiError.http(404, body)) {
+    @Test func notFoundIsFileUnavailableOnlyWhenItIsAboutAFile() async throws {
+        let model = #"{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}"#
+        let (client, _, _) = makeClient([.response(404, model, [:])])
+        await #expect(throws: GeminiError.http(404, model)) {
             try await client.generate(model: "x", body: Data("{}".utf8))
+        }
+        let file = #"{"error":{"code":404,"message":"File files/abc was not found","status":"NOT_FOUND"}}"#
+        let (fileClient, _, _) = makeClient([.response(404, file, [:])])
+        await #expect(throws: GeminiError.fileUnavailable(404, file)) {
+            try await fileClient.generate(model: "x", body: Data("{}".utf8))
         }
     }
 
@@ -602,7 +626,7 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
     @Test func errorDescriptionsAreReadableAndKeyFree() {
         let all: [GeminiError] = [
             .missingKey, .unauthorized, .quotaExhausted, .http(500, "boom"),
-            .http(502, ""), .fileFailed("files/abc"), .malformedResponse, .timedOut,
+            .http(502, ""), .fileFailed("files/abc"), .fileUnavailable(403, "File gone"), .malformedResponse, .timedOut,
             .blocked("SAFETY"), .blocked("MAX_TOKENS"),
         ]
         for error in all {

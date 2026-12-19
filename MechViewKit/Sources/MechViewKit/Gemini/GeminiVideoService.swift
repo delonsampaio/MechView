@@ -75,7 +75,7 @@ extension GeminiVideoService {
             if existing.isActive { return existing }
             do {
                 return try await finishUpload(of: existing, run: run)
-            } catch GeminiError.http(let status, _) where status == 403 || status == 404 {
+            } catch let error as GeminiError where Self.isFileGone(error) {
                 // The server no longer has (or no longer lets this key see) the file: forget the
                 // record and upload once more in this call.
                 try await mutateState(run: run) { $0.upload = nil }
@@ -102,6 +102,16 @@ extension GeminiVideoService {
         }
 
         return try await finishUpload(of: record, run: run, justUploaded: file)
+    }
+
+    /// The file is gone or not visible to this key. Polling `files/<name>` makes any 403 or 404
+    /// about that file; elsewhere the client's own `.fileUnavailable` says so.
+    private static func isFileGone(_ error: GeminiError) -> Bool {
+        switch error {
+        case .fileUnavailable: true
+        case .http(let status, _): status == 403 || status == 404
+        default: false
+        }
     }
 
     /// Polls until the file is active, then saves the record active and the stage `.uploaded`.
@@ -197,7 +207,7 @@ extension GeminiVideoService {
     ) async {
         let status: Int
         switch error {
-        case .http(let code, _): status = code
+        case .http(let code, _), .fileUnavailable(let code, _): status = code
         case .quotaExhausted: status = 429
         default: status = 0
         }
@@ -227,15 +237,16 @@ extension GeminiVideoService {
         do {
             response = try await client.generate(model: config.modelID, body: body)
         } catch let error as GeminiError {
-            if case .http(let status, let message) = error, status == 403 || status == 404,
-               message.localizedCaseInsensitiveContains("file") {
-                // The uploaded file is gone or not visible to this key: a retry must upload again
-                // instead of failing until the record expires.
-                try await mutateState(run: run) { $0.upload = nil }
-            }
+            // Log the failed request first: nothing after this may skip it or replace `error`.
             await persistFailedPass1Call(
                 run: run, revision: revision, model: config.modelID, body: body, error: error,
                 seconds: Self.seconds(since: started))
+            if case .fileUnavailable = error {
+                // The client found the uploaded file gone or not visible to this key: a retry must
+                // upload again instead of failing until the record expires. Best effort, so a
+                // storage problem cannot replace the real error.
+                _ = try? await mutateState(run: run) { $0.upload = nil }
+            }
             throw error
         }
         let decoded: Pass1Decoding

@@ -8,6 +8,9 @@ public enum GeminiError: Error, Equatable, LocalizedError {
     case quotaExhausted
     case http(Int, String)
     case fileFailed(String)
+    /// A 403 or 404 the client recognised as being about the uploaded file (gone, or owned by
+    /// another key), not about the key or the model. The service drops its upload record on this.
+    case fileUnavailable(Int, String)
     case malformedResponse
     case timedOut
     /// Gemini answered but gave no usable text: the prompt was blocked (`promptFeedback.blockReason`)
@@ -23,6 +26,10 @@ public enum GeminiError: Error, Equatable, LocalizedError {
         case .quotaExhausted:
             return "Gemini quota is exhausted (HTTP 429 after retries). Wait a while or check the project's rate limits in AI Studio."
         case .http(let status, let message):
+            return message.isEmpty
+                ? "Gemini returned HTTP \(status)."
+                : "Gemini returned HTTP \(status): \(message)"
+        case .fileUnavailable(let status, let message):
             return message.isEmpty
                 ? "Gemini returned HTTP \(status)."
                 : "Gemini returned HTTP \(status): \(message)"

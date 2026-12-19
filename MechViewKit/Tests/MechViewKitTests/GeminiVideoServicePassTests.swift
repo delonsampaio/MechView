@@ -64,6 +64,31 @@ private struct ScriptedClient: GeminiClient {
     func listModels() async throws -> [String] { [] }
 }
 
+/// A store whose atomic state update always fails; everything else is the real store.
+private struct UpdateFailingStore: InspectionStore {
+    struct Failure: Error {}
+    let base: FileInspectionStore
+
+    func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
+        try await base.createRun(copying: source, durationSeconds: durationSeconds)
+    }
+    func state(for run: UUID) async throws -> RunState { try await base.state(for: run) }
+    func save(_ state: RunState) async throws { try await base.save(state) }
+    func update(_ run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        throw Failure()
+    }
+    func write(_ data: Data, _ file: RunFile, run: UUID) async throws { try await base.write(data, file, run: run) }
+    func read(_ file: RunFile, run: UUID) async throws -> Data? { try await base.read(file, run: run) }
+    nonisolated func url(for file: RunFile, run: UUID) -> URL { base.url(for: file, run: run) }
+    func listRuns() async throws -> [RunState] { try await base.listRuns() }
+    func removeDerivedFiles(revision: Int, run: UUID) async throws {
+        try await base.removeDerivedFiles(revision: revision, run: run)
+    }
+    func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int {
+        try await base.beginRevision(for: run, config: config)
+    }
+}
+
 private actor FrameRecorder {
     private(set) var calls: [Double] = []
     func record(_ t: Double) { calls.append(t) }
@@ -340,13 +365,46 @@ private func rawFinding(
     @Test func pass1RejectedFileClearsUploadRecordAndRethrows() async throws {
         for status in [403, 404] {
             let f = try await Fixture()
-            let error = GeminiError.http(status, "File files/abc does not exist or you do not have permission")
+            let error = GeminiError.fileUnavailable(status, "File files/abc does not exist or you do not have permission")
             let client = ScriptedClient(reply: { _ in throw error })
             await #expect(throws: error) {
                 _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
             }
             #expect(try await f.store.state(for: f.run).upload == nil, "HTTP \(status)")
         }
+    }
+
+    @Test func pass1TrustsTheClientsClassificationNotTheMessageText() async throws {
+        // A plain `.http` 403 or 404 that mentions a file is not something the client called a file error.
+        let cases: [GeminiError] = [
+            .http(403, "File files/abc does not exist or you do not have permission"),
+            .http(404, "File not found"),
+            .unauthorized,
+        ]
+        for error in cases {
+            let f = try await Fixture()
+            let client = ScriptedClient(reply: { _ in throw error })
+            await #expect(throws: error) {
+                _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+            }
+            #expect(try await f.store.state(for: f.run).upload != nil, "\(error)")
+        }
+    }
+
+    @Test func failedCallIsLoggedBeforeTheUploadRecordIsClearedAndAStateFailureKeepsTheRealError() async throws {
+        let f = try await Fixture()
+        let store = UpdateFailingStore(base: f.store)
+        let error = GeminiError.fileUnavailable(403, "File files/abc is gone")
+        let client = ScriptedClient(reply: { _ in throw error })
+        let service = GeminiVideoService(client: client, store: store, now: { t0 }, sleep: { _ in })
+        // The state update fails, yet the caller still sees the client's error, and the log is on disk.
+        await #expect(throws: error) {
+            _ = try await service.runPass1(run: f.run, revision: f.revision, config: f.config)
+        }
+        let data = try #require(try await f.store.read(.pass1Call(f.revision), run: f.run))
+        let log = try JSONDecoder().decode(CallLog.self, from: data)
+        #expect(log.statusCode == 403)
+        #expect(log.errorMessage?.contains("HTTP 403") == true)
     }
 
     @Test func pass1ErrorsNotAboutTheFileKeepTheUploadRecord() async throws {

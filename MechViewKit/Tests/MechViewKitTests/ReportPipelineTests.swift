@@ -370,7 +370,7 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
 
     @Test func rejectedUploadedFileFailsRunClearsRecordAndRetryUploadsAgain() async throws {
         let f = try await Fixture()
-        await f.script.set(pass1Error: GeminiError.http(403, "File files/abc does not exist or no permission"))
+        await f.script.set(pass1Error: GeminiError.fileUnavailable(403, "File files/abc does not exist or no permission"))
 
         await f.pipeline().start(run: f.run, config: GeminiRunConfig())
 

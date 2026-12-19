@@ -175,10 +175,21 @@ public struct GeminiRESTClient: GeminiClient {
             switch status {
             // An invalid AI Studio key comes back as 400, not 401/403.
             case 400 where Self.isInvalidKey(data): throw GeminiError.unauthorized
-            // A 403 about a file (gone, or owned by another key) is kept with its message so the
-            // pipeline can drop the stale upload record; any other 403 is a key problem.
-            case 403 where Self.isFileError(data, body: body): throw GeminiError.http(status, body)
-            case 401, 403: throw GeminiError.unauthorized
+            // A 403 or 404 about the uploaded file (gone, or owned by another key) is kept, with its
+            // message, as `.fileUnavailable` so the service can drop the stale upload record. Any
+            // other 403 is a key problem (or quota); any other 404 stays a plain HTTP error.
+            case 403:
+                switch Self.classify(data, body: body, status: status) {
+                case .file: throw GeminiError.fileUnavailable(status, body)
+                case .quota: throw GeminiError.quotaExhausted
+                case .key, .other: throw GeminiError.unauthorized
+                }
+            case 404:
+                if Self.classify(data, body: body, status: status) == .file {
+                    throw GeminiError.fileUnavailable(status, body)
+                }
+                throw GeminiError.http(status, body)
+            case 401: throw GeminiError.unauthorized
             case 429: throw GeminiError.quotaExhausted
             default: throw GeminiError.http(status, body)
             }
@@ -207,20 +218,27 @@ public struct GeminiRESTClient: GeminiClient {
         String(Redactor.redact(text: String(decoding: data, as: UTF8.self)).prefix(500))
     }
 
-    /// True when a 403 body is about a file (missing, or owned by another key) rather than the key.
-    /// The error's own signals decide when present: status `NOT_FOUND`, or a `details[].reason`
-    /// naming a file or a missing resource; reasons that name anything else (a blocked key, a disabled
-    /// service) mean a key problem even when the message mentions a file. Only a body with no reason
-    /// at all falls back to looking for the word "file" in the message.
-    private static func isFileError(_ data: Data, body: String) -> Bool {
-        if let error = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error {
-            if error.status?.uppercased() == "NOT_FOUND" { return true }
-            let reasons = (error.details ?? []).compactMap { $0.reason?.uppercased() }
-            if !reasons.isEmpty {
-                return reasons.contains { $0.contains("FILE") || $0.contains("NOT_FOUND") }
-            }
+    private enum ErrorKind: Equatable { case file, key, quota, other }
+
+    /// What a 403 or 404 body is about. The message mentioning a file is a positive signal; the
+    /// error's `details[].reason` overrides it: a reason naming a key, service or access-token
+    /// problem forces `.key` and a rate or quota reason forces `.quota`, even when the message says
+    /// "file". Reasons naming a file are further positives. A generic reason changes nothing.
+    private static func classify(_ data: Data, body: String, status: Int) -> ErrorKind {
+        let error = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error
+        let reasons = (error?.details ?? []).compactMap { $0.reason?.uppercased() }
+        if reasons.contains(where: { $0.contains("RATE") || $0.contains("QUOTA") || $0.contains("EXHAUSTED") }) {
+            return .quota
         }
-        return body.localizedCaseInsensitiveContains("file")
+        let keyMarkers = ["API_KEY", "CONSUMER_", "ACCESS_TOKEN", "SERVICE_DISABLED", "BLOCKED"]
+        if reasons.contains(where: { reason in keyMarkers.contains { reason.contains($0) } }) { return .key }
+        if reasons.contains(where: { $0.contains("FILE") }) { return .file }
+        if status == 403 && reasons.contains(where: { $0.contains("NOT_FOUND") }) { return .file }
+        // A 403 whose status is NOT_FOUND is about a missing resource. (A 404 always has that
+        // status, so it says nothing there.)
+        if status == 403 && error?.status?.uppercased() == "NOT_FOUND" { return .file }
+        if body.localizedCaseInsensitiveContains("file") { return .file }
+        return .other
     }
 
     /// True for the 400 body Gemini sends for a bad key: error `status` or `details[].reason`
