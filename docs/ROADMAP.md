@@ -27,7 +27,8 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 - [x] Annotated frame rendering via `UIGraphicsImageRenderer`
 - [x] Home / Processing / Report screens
 - [x] Prompt Playground (hidden): edit instruction, model, fps, thinking, temperature; rerun on cached upload
-- [ ] Validation matrix run (5 clips, see SPEC §12) and results recorded
+- [x] Validation matrix, first pass: 5 AI-generated clips run on the owner's iPhone 2026-12-19, all pass criteria met (see `docs/VALIDATION.md`)
+- [ ] Validation still open: real iPhone-recorded clips (incl. one over 2 minutes), fps 1.0 vs 2.0, timings and raw JSON from the container
 
 ## Milestone 2 — Data enrichment & export (NOT started)
 Interfaces to keep decoupled in M1: `VehicleDataProvider`, `DTCLookup`, `ReportRenderer` → exporter.
