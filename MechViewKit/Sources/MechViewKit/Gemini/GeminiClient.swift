@@ -19,7 +19,7 @@ public struct GeminiFile: Sendable, Equatable {
 }
 
 /// One HTTP exchange as the Playground shows it. The API key is masked.
-public struct CallLog: Sendable, Equatable {
+public struct CallLog: Sendable, Equatable, Codable {
     public var method: String
     public var path: String
     public var redactedHeaders: [String: String]

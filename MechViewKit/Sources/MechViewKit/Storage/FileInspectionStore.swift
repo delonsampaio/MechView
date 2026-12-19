@@ -79,7 +79,7 @@ public actor FileInspectionStore: InspectionStore {
 
     public func removeDerivedFiles(revision: Int, run: UUID) async throws {
         let folder = url(for: .config(revision), run: run).deletingLastPathComponent()
-        for name in ["pass2", "frames", "annotated", "report.json"] {
+        for name in ["pass2", "frames", "annotated", "report.json", "pass1.call.json"] {
             let target = folder.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: target.path) {
                 try FileManager.default.removeItem(at: target)

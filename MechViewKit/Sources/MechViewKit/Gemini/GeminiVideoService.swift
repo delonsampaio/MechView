@@ -168,6 +168,15 @@ extension GeminiVideoService {
         return encoder
     }
 
+    private static func redacted(_ log: CallLog) -> CallLog {
+        var log = log
+        log.redactedHeaders = Redactor.redact(headers: log.redactedHeaders)
+        if let text = String(data: log.requestBody, encoding: .utf8) {
+            log.requestBody = Data(Redactor.redact(text: text).utf8)
+        }
+        return log
+    }
+
     /// Video in, findings out (SPEC section 6.2).
     ///
     /// The model's ids and order are ignored: timestamps are clamped to the run's duration,
@@ -203,6 +212,9 @@ extension GeminiVideoService {
         // the new findings, and record the config this Pass 1 actually used.
         try await store.removeDerivedFiles(revision: revision, run: run)
         try await store.write(try Self.fileEncoder.encode(config), .config(revision), run: run)
+        // The Playground shows this call. The client already masks the key; mask again so the file
+        // is key-free whatever client produced the log.
+        try await store.write(try Self.fileEncoder.encode(Self.redacted(response.log)), .pass1Call(revision), run: run)
         let file = Pass1File(rawResponse: response.text, findings: findings, dropped: decoded.dropped)
         try await store.write(try Self.fileEncoder.encode(file), .pass1(revision), run: run)
 

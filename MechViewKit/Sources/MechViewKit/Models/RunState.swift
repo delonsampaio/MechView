@@ -76,6 +76,8 @@ public enum RunFile: Sendable, Equatable {
     case compressed
     case config(Int)
     case pass1(Int)
+    /// The redacted log of the Pass 1 generate call (Prompt Playground).
+    case pass1Call(Int)
     case frame(Int, String)
     case pass2(Int, String)
     case annotated(Int, String)
@@ -88,6 +90,7 @@ public enum RunFile: Sendable, Equatable {
         case .compressed: return "compressed.mp4"
         case .config(let r): return "r\(r)/config.json"
         case .pass1(let r): return "r\(r)/pass1.json"
+        case .pass1Call(let r): return "r\(r)/pass1.call.json"
         case .frame(let r, let id): return "r\(r)/frames/\(Self.safeID(id)).jpg"
         case .pass2(let r, let id): return "r\(r)/pass2/\(Self.safeID(id)).json"
         case .annotated(let r, let id): return "r\(r)/annotated/\(Self.safeID(id)).jpg"

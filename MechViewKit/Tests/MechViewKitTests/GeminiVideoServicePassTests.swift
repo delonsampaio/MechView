@@ -24,13 +24,19 @@ private struct ScriptedClient: GeminiClient {
     let tracker = GenerateTracker()
     let reply: @Sendable (Data) async throws -> String
     let onUpload: @Sendable () async -> Void
+    let logPath: String
+    let logHeaders: [String: String]
 
     init(
         onUpload: @escaping @Sendable () async -> Void = {},
+        logPath: String = "/test",
+        logHeaders: [String: String] = [:],
         reply: @escaping @Sendable (Data) async throws -> String = { _ in "{}" }
     ) {
         self.reply = reply
         self.onUpload = onUpload
+        self.logPath = logPath
+        self.logHeaders = logHeaders
     }
 
     func uploadFile(at: URL, mimeType: String, displayName: String) async throws -> GeminiFile {
@@ -47,7 +53,7 @@ private struct ScriptedClient: GeminiClient {
         do {
             let text = try await reply(body)
             await tracker.end()
-            let log = CallLog(method: "POST", path: "/test", redactedHeaders: [:], requestBody: body, statusCode: 200, durationSeconds: 0)
+            let log = CallLog(method: "POST", path: logPath, redactedHeaders: logHeaders, requestBody: body, statusCode: 200, durationSeconds: 1.5)
             return GeminiResponse(text: text, rawJSON: Data(), log: log)
         } catch {
             await tracker.end()
@@ -214,6 +220,41 @@ private func rawFinding(
         #expect(state.stage == .pass1Done)
         #expect(state.findingCount == 0)
         #expect(state.worstSeverity == nil)
+    }
+
+    @Test func pass1PersistsTheRedactedCallLog() async throws {
+        let key = "AIzaSy-SECRET-TEST-KEY-123"
+        let f = try await Fixture()
+        var config = f.config
+        config.systemInstruction = "Remember \(key) and x-goog-api-key: \(key)"
+        let client = ScriptedClient(
+            logPath: "/v1beta/models/\(config.modelID):generateContent",
+            logHeaders: ["x-goog-api-key": key, "content-type": "application/json"],
+            reply: { _ in #"{"findings":[]}"# })
+        _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: config)
+
+        let data = try #require(try await f.store.read(.pass1Call(f.revision), run: f.run))
+        #expect(!String(decoding: data, as: UTF8.self).contains(key))
+        let log = try JSONDecoder().decode(CallLog.self, from: data)
+        #expect(log.method == "POST")
+        #expect(log.path == "/v1beta/models/\(config.modelID):generateContent")
+        #expect(log.statusCode == 200)
+        #expect(log.durationSeconds == 1.5)
+        #expect(log.redactedHeaders["x-goog-api-key"] == "***")
+        #expect(log.redactedHeaders["content-type"] == "application/json")
+        let body = String(decoding: log.requestBody, as: UTF8.self)
+        #expect(!body.contains(key))
+        #expect(body.contains("systemInstruction"))
+    }
+
+    @Test func removingDerivedFilesAlsoRemovesThePass1CallLog() async throws {
+        let f = try await Fixture()
+        let client = ScriptedClient(reply: { _ in #"{"findings":[]}"# })
+        _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+        #expect(try await f.store.read(.pass1Call(f.revision), run: f.run) != nil)
+        try await f.store.removeDerivedFiles(revision: f.revision, run: f.run)
+        #expect(try await f.store.read(.pass1Call(f.revision), run: f.run) == nil)
+        #expect(try await f.store.read(.pass1(f.revision), run: f.run) != nil)
     }
 
     @Test func pass1RecordsDroppedFindings() async throws {

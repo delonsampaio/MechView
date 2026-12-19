@@ -356,6 +356,7 @@ struct FileInspectionStoreTests {
         #expect(RunFile.compressed.relativePath == "compressed.mp4")
         #expect(RunFile.config(3).relativePath == "r3/config.json")
         #expect(RunFile.pass1(3).relativePath == "r3/pass1.json")
+        #expect(RunFile.pass1Call(3).relativePath == "r3/pass1.call.json")
         #expect(RunFile.report(3).relativePath == "r3/report.json")
         #expect(RunFile.frame(3, "f1").relativePath == "r3/frames/f1.jpg")
         #expect(RunFile.pass2(3, "f1").relativePath == "r3/pass2/f1.json")

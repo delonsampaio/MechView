@@ -22,7 +22,7 @@ public protocol InspectionStore: Sendable {
     /// Newest first.
     func listRuns() async throws -> [RunState]
     /// Removes everything derived from a revision's `pass1.json`: `pass2/`, `frames/`,
-    /// `annotated/` and `report.json`. `pass1.json` and `config.json` stay. Missing files are fine.
+    /// `annotated/`, `report.json` and `pass1.call.json`. `pass1.json` and `config.json` stay. Missing files are fine.
     func removeDerivedFiles(revision: Int, run: UUID) async throws
     /// Creates `r<N+1>/`, writes its `config.json`, bumps `state.revision`; older revisions stay untouched.
     func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int
