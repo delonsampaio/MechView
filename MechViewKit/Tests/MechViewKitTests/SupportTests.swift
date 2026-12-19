@@ -70,6 +70,33 @@ struct SupportTests {
         #expect(Redactor.redact(text: "nothing secret here, 500 mm") == "nothing secret here, 500 mm")
     }
 
+    @Test func redactorMasksApiKeyParameters() throws {
+        let secret = "s3cr3t-value-123"
+        let samples = [
+            "GET /v1/files?api_key=\(secret)&alt=json",
+            "https://x.test/a?alt=json&API_KEY=\(secret)",
+            "https://x.test/a?apikey=\(secret)",
+            "api-key=\(secret)",
+            #"{"api_key": "\#(secret)", "other": 1}"#,
+            "api_key: \(secret)",
+        ]
+        for sample in samples {
+            let masked = Redactor.redact(text: sample)
+            #expect(!masked.contains(secret), "\(sample)")
+            #expect(masked.contains("***"), "\(sample)")
+        }
+        #expect(Redactor.redact(text: "api_key=abc&alt=json") == "api_key=***&alt=json")
+        #expect(Redactor.redact(text: #"{"api_key": "abc", "n": 1}"#) == #"{"api_key": "***", "n": 1}"#)
+        // Prose about keys is left alone.
+        #expect(Redactor.redact(text: "API key not valid. Please pass a valid API key.")
+                == "API key not valid. Please pass a valid API key.")
+
+        let url = try #require(URL(string: "https://x.test/a?api_key=\(secret)&alt=json"))
+        let masked = Redactor.redact(url: url)
+        #expect(!masked.absoluteString.contains(secret))
+        #expect(masked.absoluteString.contains("alt=json"))
+    }
+
     @Test func redactorLeavesKeylessURLsAlone() throws {
         let url = try #require(URL(string: "https://example.com/a?alt=json"))
         #expect(Redactor.redact(url: url) == url)
