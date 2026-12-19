@@ -5,19 +5,26 @@ import Testing
 
 // MARK: - Fake provider
 
-/// Scripted `VehicleDataProvider`. Each call takes the next scripted outcome (the last one repeats).
+/// Scripted `VehicleDataProvider`. Each call takes the next scripted outcome (the last one repeats);
+/// `recallsUnderDecodedName` takes its outcome from the recalls script too.
 /// With `holdsCalls`, every call parks at a gate until `release()`, so a test can look at the view
-/// model and the store while a request is in flight.
+/// model and the store while a request is in flight. The gate is cancellation-aware (cancelling the
+/// caller lets it go at once) and bounded: a call parked for `gateLimit` without being released or
+/// cancelled records an issue and goes on, so a regression fails the test instead of hanging the run
+/// (the suite's `.timeLimit` cannot reach the view model's own unstructured task).
 private actor FakeVehicleProvider: VehicleDataProvider {
     enum DecodeOutcome: Sendable { case success(VehicleInfo), failure(any Error) }
     enum RecallsOutcome: Sendable { case success(RecallLookup), failure(any Error) }
+
+    static let gateLimit: Duration = .seconds(10)
 
     private var decodeScript: [DecodeOutcome]
     private var recallsScript: [RecallsOutcome]
     private(set) var decodeCalls: [String] = []
     private(set) var recallsCalls: [String?] = []
+    private(set) var decodedNameCalls = 0
     private var holdsCalls: Bool
-    private var parked: [CheckedContinuation<Void, Never>] = []
+    private var parked: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var arrived = 0
 
     init(decode: [DecodeOutcome] = [], recalls: [RecallsOutcome] = [], holdsCalls: Bool = false) {
@@ -39,6 +46,15 @@ private actor FakeVehicleProvider: VehicleDataProvider {
 
     func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup {
         recallsCalls.append(modelOverride)
+        return try await nextRecalls()
+    }
+
+    func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
+        decodedNameCalls += 1
+        return try await nextRecalls()
+    }
+
+    private func nextRecalls() async throws -> RecallLookup {
         await gate()
         let outcome = recallsScript.count > 1 ? recallsScript.removeFirst() : recallsScript.first
         switch outcome {
@@ -51,7 +67,29 @@ private actor FakeVehicleProvider: VehicleDataProvider {
     private func gate() async {
         arrived += 1
         guard holdsCalls else { return }
-        await withCheckedContinuation { parked.append($0) }
+        let id = UUID()
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.gateLimit)
+            await self?.expire(id)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                parked[id] = continuation
+                if Task.isCancelled { unpark(id) }
+            }
+        } onCancel: {
+            Task { await self.unpark(id) }
+        }
+    }
+
+    private func unpark(_ id: UUID) {
+        parked.removeValue(forKey: id)?.resume()
+    }
+
+    private func expire(_ id: UUID) {
+        guard let waiter = parked.removeValue(forKey: id) else { return }
+        Issue.record("A gated provider call was never released or cancelled")
+        waiter.resume()
     }
 
     /// Bounded (about two seconds): a call that never comes fails the test's expectations instead of hanging.
@@ -62,14 +100,13 @@ private actor FakeVehicleProvider: VehicleDataProvider {
     /// Lets every parked call go on, and stops parking new ones.
     func release() {
         holdsCalls = false
-        for waiter in parked { waiter.resume() }
-        parked = []
+        releaseParked()
     }
 
     /// Lets the parked calls go on but keeps parking later ones.
     func releaseParked() {
-        for waiter in parked { waiter.resume() }
-        parked = []
+        for waiter in parked.values { waiter.resume() }
+        parked = [:]
     }
 }
 
@@ -847,6 +884,231 @@ struct VehicleViewModelTests {
         model.vinText = "1HGCM8263OA004352"
         #expect(model.vinCheck == .badCharacters)
         #expect(model.showsOverride)
+    }
+
+    // MARK: Final fix wave
+
+    /// The gate lets a cancelled call go without `release()`, so a cancelled look-up can never hang.
+    @Test func cancelledLookUpThenRetryRespectsTheOverrideRule() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+
+        // A look-up past the failing check is cancelled mid-decode. The retry may send the VIN: the
+        // override was given for it.
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(
+            decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))], holdsCalls: true)
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        model.vinText = badChecksumVIN
+        let task = Task { await model.lookUp(overrideCheck: true) }
+        await provider.waitForCalls(1)
+        model.cancel()
+        await task.value  // no release(): the cancellation alone lets the gate go
+        #expect(model.phase == .idle)
+        #expect(try await rig.savedRecord(run)?.vehicle == nil)
+        await provider.release()
+        await model.retry()
+        #expect(await provider.decodeCalls == [badChecksumVIN, badChecksumVIN])
+        #expect(model.phase == .ready)
+
+        // The same, but the user then saves the VIN without the override: the retry must not send it.
+        let run2 = try await rig.makeRun()
+        let provider2 = FakeVehicleProvider(
+            decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))], holdsCalls: true)
+        let model2 = VehicleViewModel(runID: run2, store: rig.store, provider: provider2)
+        model2.vinText = badChecksumVIN
+        let task2 = Task { await model2.lookUp(overrideCheck: true) }
+        await provider2.waitForCalls(1)
+        model2.cancel()
+        await task2.value
+        await provider2.release()
+        await model2.lookUp()
+        #expect(model2.phase == .idle)
+        await model2.retry()
+        #expect(await provider2.decodeCalls == [badChecksumVIN])
+        #expect(model2.phase == .idle)
+        #expect(try await rig.savedRecord(run2)?.vehicle == nil)
+    }
+
+    @Test func decodedVehicleWithoutRecallLookupSaysNotCheckedAndCanRetry() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+
+        // A stray URLError.cancelled between the decode commit and the recall save: decode kept, no lookup.
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(
+            decode: [.success(vehicle())],
+            recalls: [.failure(URLError(.cancelled)), .success(lookup(.checked, recalls: [recall("1")]))])
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        model.vinText = validVIN
+        await model.lookUp()
+        #expect(model.phase == .ready)
+        #expect(model.record?.vehicle == vehicle())
+        #expect(model.record?.recalls == nil)
+        #expect(model.recallsNote == "Recalls not checked.")
+        #expect(model.recallsCardLine == "Recalls not checked")
+        #expect(model.recallsHeader == "Recalls")
+        #expect(model.canRetry)
+        #expect(model.retryTargetsTypedVIN)
+
+        await model.retry()
+        #expect(await provider.decodeCalls.count == 1)
+        #expect(await provider.recallsCalls == [nil, nil])
+        #expect(model.record?.recalls?.recalls.count == 1)
+        #expect(!model.canRetry)
+
+        // The same state loaded from disk.
+        let run2 = try await rig.makeRun()
+        try await rig.save(VehicleRecord(enteredVIN: validVIN, vehicle: vehicle(), recalls: nil, updatedAt: Date()), run: run2)
+        let model2 = VehicleViewModel(runID: run2, store: rig.store, provider: FakeVehicleProvider())
+        await model2.load()
+        #expect(model2.phase == .ready)
+        #expect(model2.recallsNote == "Recalls not checked.")
+        #expect(model2.canRetry)
+    }
+
+    @Test func recallsNoteIsQuietWhileTheRecallsAreStillComing() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(holdsCalls: true)
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        model.vinText = validVIN
+        let task = Task { await model.lookUp() }
+        await provider.waitForCalls(1)
+        await provider.releaseParked()  // the decode goes; the recalls call parks
+        await provider.waitForCalls(2)
+        #expect(model.record?.vehicle != nil)
+        #expect(model.recallsNote == nil)
+        #expect(model.recallsCardLine == nil)
+        #expect(!model.canRetry)
+        await provider.release()
+        await task.value
+    }
+
+    @Test func noneOfTheseLooksUpUnderTheDecodedNameNeverAFalseZero() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+
+        // Nothing under the vPIC name: .noMatch, not zero.
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(
+            decode: [.success(vehicle(model: "F150"))],
+            recalls: [
+                .success(lookup(.needsModelPick(candidates: ["F-150", "F-150 LIGHTNING"]), model: "F150")),
+                .success(lookup(.noMatch, model: "F150")),
+            ])
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        model.vinText = validVIN
+        await model.lookUp()
+        #expect(model.decodedModelName == "F150")
+        await model.useDecodedModelName()
+        #expect(await provider.decodedNameCalls == 1)
+        #expect(await provider.recallsCalls == [nil])  // the picker override is never used for it
+        #expect(model.record?.recalls?.status == .noMatch)
+        #expect(model.modelCandidates.isEmpty)
+        #expect(model.recallsNote?.contains("no recall records under this model name") == true)
+        #expect(try await rig.savedRecord(run)?.recalls?.status == .noMatch)
+
+        // Recalls found under the vPIC name: .checked with them.
+        let run2 = try await rig.makeRun()
+        let provider2 = FakeVehicleProvider(
+            decode: [.success(vehicle(model: "F150"))],
+            recalls: [
+                .success(lookup(.needsModelPick(candidates: ["F-150"]), model: "F150")),
+                .success(lookup(.checked, model: "F150", recalls: [recall("22V1")])),
+            ])
+        let model2 = VehicleViewModel(runID: run2, store: rig.store, provider: provider2)
+        model2.vinText = validVIN
+        await model2.lookUp()
+        await model2.useDecodedModelName()
+        #expect(model2.record?.recalls?.status == .checked)
+        #expect(model2.record?.recalls?.recalls.count == 1)
+    }
+
+    @Test func retryAfterNoneOfTheseRetriesTheDecodedName() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(
+            decode: [.success(vehicle(model: "F150"))],
+            recalls: [
+                .success(lookup(.needsModelPick(candidates: ["F-150"]), model: "F150")),
+                .success(lookup(.notChecked(reason: "offline"), model: "F150")),
+                .success(lookup(.noMatch, model: "F150")),
+            ])
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+        model.vinText = validVIN
+        await model.lookUp()
+        await model.useDecodedModelName()
+        #expect(model.canRetry)
+        await model.retry()
+        #expect(await provider.decodedNameCalls == 2)
+        #expect(await provider.recallsCalls == [nil])
+        #expect(model.record?.recalls?.status == .noMatch)
+    }
+
+    @Test func recallsHeaderAndCardLineNameWhatWasQueried() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+
+        // Trusted, recalls found: the header names the queried vehicle; the card line needs no name.
+        let run = try await rig.makeRun()
+        let model = VehicleViewModel(
+            runID: run, store: rig.store,
+            provider: FakeVehicleProvider(
+                decode: [.success(vehicle())],
+                recalls: [.success(lookup(.checked, model: "ACCORD", recalls: [recall("1"), recall("2")]))]))
+        model.vinText = validVIN
+        await model.lookUp()
+        #expect(model.recallsSubject == "2003 HONDA ACCORD")
+        #expect(model.recallsHeader == "Recalls (2) for 2003 HONDA ACCORD")
+        #expect(model.recallsCardLine == "2 model-level recalls listed")
+
+        // Untrusted: both say what was queried, marked unverified.
+        let run2 = try await rig.makeRun()
+        let model2 = VehicleViewModel(
+            runID: run2, store: rig.store,
+            provider: FakeVehicleProvider(
+                decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))],
+                recalls: [.success(lookup(.checked, recalls: [recall("1")]))]))
+        model2.vinText = badChecksumVIN
+        await model2.lookUp(overrideCheck: true)
+        #expect(model2.recallsSubject == "2003 HONDA Accord (unverified decode)")
+        #expect(model2.recallsHeader == "Recalls (1) for 2003 HONDA Accord (unverified decode)")
+        #expect(model2.recallsCardLine == "1 model-level recall listed for 2003 HONDA Accord (unverified decode)")
+
+        // Untrusted with nothing listed, and untrusted no match.
+        let run3 = try await rig.makeRun()
+        let model3 = VehicleViewModel(
+            runID: run3, store: rig.store,
+            provider: FakeVehicleProvider(
+                decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))],
+                recalls: [.success(lookup(.checked)), .success(lookup(.noMatch))]))
+        model3.vinText = badChecksumVIN
+        await model3.lookUp(overrideCheck: true)
+        #expect(model3.recallsHeader == "No recalls listed for 2003 HONDA Accord (unverified decode)")
+        #expect(model3.recallsCardLine == "No recalls listed for 2003 HONDA Accord (unverified decode)")
+        await model3.useDecodedModelName()
+        #expect(model3.recallsHeader == "Recalls for 2003 HONDA Accord (unverified decode)")
+        #expect(model3.recallsCardLine == "No recall records under 2003 HONDA Accord (unverified decode)")
+
+        // Trusted, after a model pick: the picked name is shown on the card too.
+        let run4 = try await rig.makeRun()
+        let model4 = VehicleViewModel(
+            runID: run4, store: rig.store,
+            provider: FakeVehicleProvider(
+                decode: [.success(vehicle(model: "F150"))],
+                recalls: [
+                    .success(lookup(.needsModelPick(candidates: ["F-150", "F-150 LIGHTNING"]), model: "F150")),
+                    .success(lookup(.checked, model: "F-150", recalls: [recall("1")])),
+                ]))
+        model4.vinText = validVIN
+        await model4.lookUp()
+        #expect(model4.recallsHeader == "Recalls for 2003 HONDA F150")
+        await model4.pickModel("F-150")
+        #expect(model4.recallsHeader == "Recalls (1) for 2003 HONDA F-150")
+        #expect(model4.recallsCardLine == "1 model-level recall listed for 2003 HONDA F-150")
     }
 
     // MARK: Wiring

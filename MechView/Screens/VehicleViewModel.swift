@@ -38,8 +38,16 @@ final class VehicleViewModel {
     @ObservationIgnored private let now: @Sendable () -> Date
     /// The look-up in flight. Owned here so it outlives the caller's task.
     @ObservationIgnored private var work: Task<Void, Never>?
-    /// The catalog model name the user picked, reused when the recalls are retried.
-    @ObservationIgnored private var pickedModel: String?
+    /// How the recalls are asked for, reused when they are retried.
+    private enum RecallQuery: Equatable {
+        /// Through the recall catalog (the default after every look-up).
+        case automatic
+        /// Under a catalog model name the user picked from the offered list.
+        case picked(String)
+        /// "None of these": under the decoded (vPIC) model name.
+        case decodedName
+    }
+    @ObservationIgnored private var recallQuery: RecallQuery = .automatic
     /// The VIN the last look-up tried to save (or the loaded one): what `retry()` works on. Observed,
     /// because `retryTargetsTypedVIN` depends on it.
     private var attemptedVIN: String?
@@ -103,9 +111,12 @@ final class VehicleViewModel {
         }
     }
 
-    /// What the recall lookup means, in words. `nil` until there is one.
+    /// What the recall lookup means, in words. `nil` without a decode, and while the recalls are being
+    /// fetched for a decode that has none yet. A decode with no lookup saved (e.g. cancelled between
+    /// the two saves) says so, never nothing.
     var recallsNote: String? {
-        guard record?.vehicle != nil, let lookup = record?.recalls else { return nil }
+        guard record?.vehicle != nil else { return nil }
+        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked." }
         switch lookup.status {
         case .checked where lookup.recalls.isEmpty:
             return "NHTSA lists no recalls for this model year (not confirmed for this specific vehicle). "
@@ -121,6 +132,61 @@ final class VehicleViewModel {
         case .needsModelPick:
             return "Pick the model name NHTSA uses for this vehicle to check its recalls."
         }
+    }
+
+    /// What the recall lookup on hand was asked for ("2011 BMW X3"), marked "(unverified decode)" when
+    /// NHTSA could not verify the decode it came from. `nil` without a decode or a lookup.
+    var recallsSubject: String? {
+        guard let vehicle = record?.vehicle, let lookup = record?.recalls else { return nil }
+        let name = [lookup.queriedYear, lookup.queriedMake, lookup.queriedModel]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let shown = name.isEmpty ? "this vehicle" : name
+        return vehicle.trusted ? shown : "\(shown) (unverified decode)"
+    }
+
+    /// The sheet's recalls header, naming what was queried. `nil` without a decode.
+    var recallsHeader: String? {
+        guard record?.vehicle != nil else { return nil }
+        guard let lookup = record?.recalls, let subject = recallsSubject else { return "Recalls" }
+        switch lookup.status {
+        case .checked where lookup.recalls.isEmpty: return "No recalls listed for \(subject)"
+        case .checked: return "Recalls (\(lookup.recalls.count)) for \(subject)"
+        case .noMatch, .notChecked, .needsModelPick: return "Recalls for \(subject)"
+        }
+    }
+
+    /// The one recall line on the report card. It names what was queried when the decode is unverified
+    /// or the recalls were looked up under another model name than the decoded one (a picked name).
+    /// `nil` without a decode, and while the first recalls for a decode are being fetched.
+    var recallsCardLine: String? {
+        guard let vehicle = record?.vehicle else { return nil }
+        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked" }
+        let sameName = lookup.queriedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(vehicle.model.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+        let named = (vehicle.trusted && sameName) ? nil : recallsSubject
+        switch lookup.status {
+        case .checked where lookup.recalls.isEmpty:
+            return named.map { "No recalls listed for \($0)" } ?? "No recalls listed for this model year"
+        case .checked:
+            let count = lookup.recalls.count
+            let text = "\(count) model-level recall\(count == 1 ? "" : "s") listed"
+            return named.map { "\(text) for \($0)" } ?? text
+        case .noMatch:
+            return named.map { "No recall records under \($0)" } ?? "No recall records under this model name"
+        case .notChecked(let reason):
+            return "Recalls not checked (\(reason))"
+        case .needsModelPick:
+            return "Pick a model name to check recalls"
+        }
+    }
+
+    /// The decoded (vPIC) model name, offered as "None of these" next to the catalog names.
+    var decodedModelName: String? {
+        guard let model = record?.vehicle?.model.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty
+        else { return nil }
+        return model
     }
 
     /// The catalog names to choose from when the recalls need a model pick.
@@ -153,11 +219,14 @@ final class VehicleViewModel {
         return retryVIN == normalisedVIN
     }
 
-    /// The decode (or saving the VIN) failed, or the recalls were not checked.
+    /// The decode (or saving the VIN) failed, or the recalls were not checked (including a decode
+    /// with no recall lookup saved at all).
     var canRetry: Bool {
         guard phase != .checking else { return false }
         if case .failed = phase { return retryVIN != nil }
-        if record?.vehicle != nil, case .notChecked? = record?.recalls?.status { return true }
+        guard record?.vehicle != nil else { return false }
+        guard let status = record?.recalls?.status else { return true }
+        if case .notChecked = status { return true }
         return false
     }
 
@@ -183,6 +252,7 @@ final class VehicleViewModel {
         normalisedVIN = VIN(saved.enteredVIN).value
         attemptedVIN = normalisedVIN
         attemptOverrode = false
+        recallQuery = .automatic
         phase = saved.vehicle != nil ? .ready : .idle
     }
 
@@ -197,7 +267,7 @@ final class VehicleViewModel {
         attemptOverrode = overrideCheck
         await perform { model in
             guard await model.saveVIN(vin) else { return }
-            model.pickedModel = nil
+            model.recallQuery = .automatic
             await model.decodeIfAllowed(vin, overrode: overrideCheck)
         }
     }
@@ -221,8 +291,8 @@ final class VehicleViewModel {
                 await model.decodeIfAllowed(vin, overrode: overrode)
             }
         } else {
-            let model = pickedModel
-            await perform { vm in await vm.fetchRecalls(modelOverride: model) }
+            let query = recallQuery
+            await perform { vm in await vm.fetchRecalls(query) }
         }
     }
 
@@ -231,8 +301,18 @@ final class VehicleViewModel {
         guard phase != .checking, record?.vehicle != nil else { return }
         phase = .checking
         generation += 1
-        pickedModel = model
-        await perform { vm in await vm.fetchRecalls(modelOverride: model) }
+        recallQuery = .picked(model)
+        await perform { vm in await vm.fetchRecalls(.picked(model)) }
+    }
+
+    /// "None of these": looks the recalls up under the decoded (vPIC) model name instead of a catalog
+    /// name. NHTSA finding nothing there is "no match", never zero recalls.
+    func useDecodedModelName() async {
+        guard phase != .checking, decodedModelName != nil else { return }
+        phase = .checking
+        generation += 1
+        recallQuery = .decodedName
+        await perform { vm in await vm.fetchRecalls(.decodedName) }
     }
 
     /// Copies NHTSA's suggested VIN into the field when it is clean (see `suggestedVIN`).
@@ -317,21 +397,25 @@ final class VehicleViewModel {
         updated.vehicle = vehicle
         updated.updatedAt = now()
         guard await commit(updated) else { return }
-        await fetchRecalls(modelOverride: nil)
+        await fetchRecalls(.automatic)
     }
 
-    private func fetchRecalls(modelOverride: String?) async {
+    private func fetchRecalls(_ query: RecallQuery) async {
         guard let vehicle = record?.vehicle else { return }
         let lookup: RecallLookup
         do {
-            lookup = try await provider.recalls(for: vehicle, modelOverride: modelOverride)
+            switch query {
+            case .automatic: lookup = try await provider.recalls(for: vehicle, modelOverride: nil)
+            case .picked(let model): lookup = try await provider.recalls(for: vehicle, modelOverride: model)
+            case .decodedName: lookup = try await provider.recallsUnderDecodedName(for: vehicle)
+            }
         } catch {
             if Self.isCancellation(error) { return }
             // The protocol only throws cancellation; anything else still reads as "not checked".
+            let model = if case .picked(let name) = query { name } else { vehicle.model }
             lookup = RecallLookup(
                 status: .notChecked(reason: "lookup failed"), queriedMake: vehicle.make,
-                queriedModel: modelOverride ?? vehicle.model, queriedYear: vehicle.modelYear, recalls: [],
-                fetchedAt: now())
+                queriedModel: model, queriedYear: vehicle.modelYear, recalls: [], fetchedAt: now())
         }
         guard var updated = record else { return }
         updated.recalls = lookup

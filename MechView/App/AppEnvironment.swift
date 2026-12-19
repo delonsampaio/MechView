@@ -170,5 +170,9 @@ struct FixtureVehicleProvider: VehicleDataProvider {
             queriedModel: modelOverride ?? vehicle.model, queriedYear: vehicle.modelYear, recalls: [],
             fetchedAt: Date())
     }
+
+    func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
+        try await recalls(for: vehicle, modelOverride: nil)
+    }
 }
 #endif

@@ -96,6 +96,10 @@ struct ReadyVehicleProvider: VehicleDataProvider {
             ],
             fetchedAt: Date())
     }
+
+    func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
+        try await recalls(for: vehicle, modelOverride: nil)
+    }
 }
 
 // MARK: - Fake pipeline
