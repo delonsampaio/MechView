@@ -177,6 +177,38 @@ extension GeminiVideoService {
         return log
     }
 
+    private static func seconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = ContinuousClock.now - start
+        return max(0, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+    }
+
+    /// Keeps the Playground able to show the request of a failed Pass 1 (`pass1.call.json`). Best
+    /// effort: a storage problem here must not hide the real error, so it is ignored.
+    private func persistFailedPass1Call(run: UUID, revision: Int, log: CallLog) async {
+        var log = log
+        if let message = log.errorMessage { log.errorMessage = String(Redactor.redact(text: message).prefix(300)) }
+        guard let data = try? Self.fileEncoder.encode(Self.redacted(log)) else { return }
+        try? await store.write(data, .pass1Call(revision), run: run)
+    }
+
+    /// The same for a call that threw: the request is known, the response only as far as the error says.
+    private func persistFailedPass1Call(
+        run: UUID, revision: Int, model: String, body: Data, error: GeminiError, seconds: Double
+    ) async {
+        let status: Int
+        switch error {
+        case .http(let code, _): status = code
+        case .quotaExhausted: status = 429
+        default: status = 0
+        }
+        let log = CallLog(
+            method: "POST", path: "/v1beta/models/\(model):generateContent",
+            redactedHeaders: ["content-type": "application/json"],
+            requestBody: body, statusCode: status, durationSeconds: seconds,
+            errorMessage: error.errorDescription ?? "The request failed.")
+        await persistFailedPass1Call(run: run, revision: revision, log: log)
+    }
+
     /// Video in, findings out (SPEC section 6.2).
     ///
     /// The model's ids and order are ignored: timestamps are clamped to the run's duration,
@@ -191,6 +223,7 @@ extension GeminiVideoService {
 
         let body = try PromptBuilder.pass1Body(config: config, fileURI: upload.uri, mimeType: upload.mimeType)
         let response: GeminiResponse
+        let started = ContinuousClock.now
         do {
             response = try await client.generate(model: config.modelID, body: body)
         } catch let error as GeminiError {
@@ -200,9 +233,21 @@ extension GeminiVideoService {
                 // instead of failing until the record expires.
                 try await mutateState(run: run) { $0.upload = nil }
             }
+            await persistFailedPass1Call(
+                run: run, revision: revision, model: config.modelID, body: body, error: error,
+                seconds: Self.seconds(since: started))
             throw error
         }
-        let decoded = try Pass1Decoder.decode(Data(response.text.utf8))
+        let decoded: Pass1Decoding
+        do {
+            decoded = try Pass1Decoder.decode(Data(response.text.utf8))
+        } catch {
+            // The call itself worked, so its own log is kept; the reply just was not usable.
+            var log = response.log
+            log.errorMessage = "The reply was not the expected JSON."
+            await persistFailedPass1Call(run: run, revision: revision, log: log)
+            throw error
+        }
 
         let findings = FindingSorter.sorted(
             FindingSorter.assigningIDs(decoded.findings, videoDuration: state.durationSeconds))

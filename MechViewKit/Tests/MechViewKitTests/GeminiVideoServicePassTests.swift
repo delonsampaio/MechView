@@ -365,6 +365,55 @@ private func rawFinding(
         }
     }
 
+    @Test func failedPass1StillKeepsTheRedactedCallLog() async throws {
+        let f = try await Fixture()
+        let error = GeminiError.http(500, "backend failed for key=AIzaSyFAKEKEY1234567890 try later")
+        let client = ScriptedClient(reply: { _ in throw error })
+        await #expect(throws: error) {
+            _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+        }
+        let data = try #require(try await f.store.read(.pass1Call(f.revision), run: f.run))
+        let log = try JSONDecoder().decode(CallLog.self, from: data)
+        #expect(log.method == "POST")
+        #expect(log.path == "/v1beta/models/\(f.config.modelID):generateContent")
+        #expect(log.statusCode == 500)
+        #expect(log.redactedHeaders["x-goog-api-key"] == nil)
+        #expect(String(decoding: log.requestBody, as: UTF8.self).contains("systemInstruction"))
+        let message = try #require(log.errorMessage)
+        #expect(message.contains("HTTP 500"))
+        #expect(!message.contains("AIzaSyFAKEKEY1234567890"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("AIzaSyFAKEKEY1234567890"))
+        // A failed call is not a Pass 1 result.
+        #expect(try await f.store.read(.pass1(f.revision), run: f.run) == nil)
+    }
+
+    @Test func failedPass1WithoutAStatusLogsZeroAndTheReason() async throws {
+        let f = try await Fixture()
+        let client = ScriptedClient(reply: { _ in throw GeminiError.timedOut })
+        await #expect(throws: GeminiError.timedOut) {
+            _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+        }
+        let log = try JSONDecoder().decode(
+            CallLog.self, from: try #require(try await f.store.read(.pass1Call(f.revision), run: f.run)))
+        #expect(log.statusCode == 0)
+        #expect(log.errorMessage == GeminiError.timedOut.errorDescription)
+    }
+
+    @Test func unreadablePass1ReplyKeepsTheRealCallLog() async throws {
+        let f = try await Fixture()
+        let client = ScriptedClient(logPath: "/real/path", logHeaders: ["x-goog-api-key": "***"], reply: { _ in "not json" })
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+        }
+        let log = try JSONDecoder().decode(
+            CallLog.self, from: try #require(try await f.store.read(.pass1Call(f.revision), run: f.run)))
+        #expect(log.path == "/real/path")
+        #expect(log.statusCode == 200)
+        #expect(log.durationSeconds == 1.5)
+        #expect(log.errorMessage != nil)
+        #expect(try await f.store.read(.pass1(f.revision), run: f.run) == nil)
+    }
+
     @Test func pass1WithoutActiveUploadThrows() async throws {
         let f = try await Fixture(withUpload: false)
         let client = ScriptedClient(reply: { _ in #"{"findings":[]}"# })

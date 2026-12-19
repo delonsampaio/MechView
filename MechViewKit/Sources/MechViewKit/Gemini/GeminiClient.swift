@@ -27,8 +27,12 @@ public struct CallLog: Sendable, Equatable, Codable {
     public var path: String
     public var redactedHeaders: [String: String]
     public var requestBody: Data
+    /// `0` when no HTTP status is known (the call failed before or without one).
     public var statusCode: Int
     public var durationSeconds: Double
+    /// Why the call failed, for a log written after a failure. `nil` for a call that succeeded.
+    /// Always masked and short.
+    public var errorMessage: String?
 
     public init(
         method: String,
@@ -36,7 +40,8 @@ public struct CallLog: Sendable, Equatable, Codable {
         redactedHeaders: [String: String],
         requestBody: Data,
         statusCode: Int,
-        durationSeconds: Double
+        durationSeconds: Double,
+        errorMessage: String? = nil
     ) {
         self.method = method
         self.path = path
@@ -44,6 +49,7 @@ public struct CallLog: Sendable, Equatable, Codable {
         self.requestBody = requestBody
         self.statusCode = statusCode
         self.durationSeconds = durationSeconds
+        self.errorMessage = errorMessage
     }
 }
 
