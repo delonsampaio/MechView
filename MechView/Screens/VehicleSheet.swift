@@ -1,0 +1,447 @@
+import MechViewKit
+import SwiftUI
+
+// MARK: - Report card
+
+/// The vehicle card at the top of a report: what is on file for the run, and the way into the sheet.
+/// Shown on every loaded report, including one with no findings.
+struct VehicleReportCard: View {
+    let vehicle: VehicleViewModel
+    let onOpen: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Vehicle", systemImage: "car.fill")
+                .font(.headline)
+            summary
+            if vehicle.phase == .checking {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Checking\u{2026}").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Button(action: onOpen) {
+                Label(buttonTitle, systemImage: hasVehicle ? "pencil" : "plus.circle.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("report.addVehicle")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("report.vehicleCard")
+    }
+
+    private var hasVehicle: Bool { vehicle.savedVIN != nil || vehicle.record?.vehicle != nil }
+
+    private var buttonTitle: String { hasVehicle ? "View or edit vehicle" : "Add vehicle (VIN)" }
+
+    @ViewBuilder
+    private var summary: some View {
+        if let info = vehicle.record?.vehicle {
+            if info.trusted {
+                Text(Self.title(for: info))
+                    .font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Label("Unverified vehicle", systemImage: "exclamationmark.triangle.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(VehicleStyle.warningText)
+            }
+            Text("VIN \(info.vin)")
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(.secondary)
+            if let line = recallLine {
+                Text(line).font(.footnote).foregroundStyle(.secondary)
+            }
+        } else if let vin = vehicle.savedVIN {
+            Text("VIN \(vin)")
+                .font(.system(.body, design: .monospaced))
+            Text("Saved. Not looked up yet.").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            Text("Add the VIN to see the decoded vehicle and its model-level recalls.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var recallLine: String? {
+        guard let lookup = vehicle.record?.recalls else { return nil }
+        switch lookup.status {
+        case .checked:
+            let count = lookup.recalls.count
+            return count == 0 ? "No recalls listed for this model year" : "\(count) model-level recall\(count == 1 ? "" : "s") listed"
+        case .noMatch: return "No recall records under this model name"
+        case .notChecked(let reason): return "Recalls not checked (\(reason))"
+        case .needsModelPick: return "Pick a model name to check recalls"
+        }
+    }
+
+    private static func title(for info: VehicleInfo) -> String {
+        let parts = [info.modelYear, info.make, info.model].filter { !$0.isEmpty }
+        return parts.isEmpty ? "Vehicle decoded" : parts.joined(separator: " ")
+    }
+}
+
+// MARK: - Sheet
+
+/// Enter a VIN, see the NHTSA decode and the model-level recalls. Closing the sheet does not stop a
+/// look-up in flight (the view model owns it); only Cancel does.
+struct VehicleSheet: View {
+    @Bindable var vehicle: VehicleViewModel
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if untrustedDecodeOnScreen { warningBanner }
+                    vinSection
+                    if !untrustedDecodeOnScreen { warningBanner }
+                    suggestedVINButton
+                    actions
+                    failureMessage
+                    decodedCard
+                    recallsSection
+                    Text("Vehicle data: NHTSA vPIC. Recalls: NHTSA.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Vehicle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onDone)
+                        .accessibilityIdentifier("vehicle.done")
+                }
+            }
+        }
+    }
+
+    private var untrustedDecodeOnScreen: Bool {
+        guard let info = vehicle.record?.vehicle else { return false }
+        return !info.trusted && info.vin == vehicle.vinText
+    }
+
+    // MARK: VIN entry
+
+    private var vinSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("VIN").font(.subheadline.weight(.semibold))
+            TextField("17-character VIN", text: $vehicle.vinText)
+                .font(.system(.body, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .submitLabel(.go)
+                .onSubmit {
+                    if vehicle.canLookUp, vehicle.vinCheck == .valid { Task { await vehicle.lookUp() } }
+                }
+                .accessibilityIdentifier("vehicle.vinField")
+            Text("\(vehicle.vinText.count) of 17 characters")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var warningBanner: some View {
+        if let text = vehicle.warning {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(VehicleStyle.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(
+                    Severity.yellow.color.opacity(RunRowStatus.chipTintOpacity),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("vehicle.warning")
+        }
+    }
+
+    @ViewBuilder
+    private var suggestedVINButton: some View {
+        if let suggested = vehicle.suggestedVIN {
+            Button {
+                vehicle.useSuggestedVIN()
+            } label: {
+                Label("Use suggested VIN \(suggested)", systemImage: "arrow.triangle.2.circlepath")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("vehicle.suggestedVIN")
+        }
+    }
+
+    // MARK: Actions
+
+    @ViewBuilder
+    private var actions: some View {
+        if vehicle.phase == .checking {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Checking with NHTSA\u{2026}").font(.subheadline)
+                Spacer(minLength: 0)
+                Button("Cancel") { vehicle.cancel() }
+                    .accessibilityIdentifier("vehicle.cancel")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    Task { await vehicle.lookUp() }
+                } label: {
+                    Text(vehicle.vinCheck == .valid ? "Look up" : "Save VIN only")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!vehicle.canLookUp)
+                .accessibilityIdentifier("vehicle.lookUp")
+
+                if vehicle.showsOverride {
+                    Button {
+                        Task { await vehicle.lookUp(overrideCheck: true) }
+                    } label: {
+                        Text("Look up anyway").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("vehicle.override")
+                }
+                retryControl
+            }
+        }
+    }
+
+    /// Retry works on the VIN last tried. When the field was edited since, it is hidden (it would retry
+    /// the earlier VIN) and a note says what to do instead.
+    @ViewBuilder
+    private var retryControl: some View {
+        if vehicle.canRetry {
+            if vehicle.retryTargetsTypedVIN {
+                Button {
+                    Task { await vehicle.retry() }
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("vehicle.retry")
+            } else {
+                Text("The VIN was changed. Look up the new VIN, or put the earlier one back to retry.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var failureMessage: some View {
+        if case .failed(let message) = vehicle.phase {
+            Label(message, systemImage: "xmark.octagon.fill")
+                .font(.subheadline)
+                .foregroundStyle(VehicleStyle.errorText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("vehicle.error")
+        }
+    }
+
+    // MARK: Decode
+
+    @ViewBuilder
+    private var decodedCard: some View {
+        if let info = vehicle.record?.vehicle {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(
+                    info.trusted ? "Decoded vehicle" : "Unverified decode",
+                    systemImage: info.trusted ? "checkmark.seal" : "questionmark.diamond"
+                )
+                .font(.headline)
+                if !info.trusted {
+                    Text("These values are NHTSA's best guess and may be wrong.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                fact("Year", info.modelYear)
+                fact("Make", info.make)
+                fact("Model", info.model)
+                fact("Trim", info.trim)
+                fact("Engine", info.engine)
+                fact("VIN", info.vin, monospaced: true)
+                if info.vin != vehicle.vinText {
+                    Text("This is the vehicle for the VIN looked up earlier, not the one now in the field.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("vehicle.card")
+        }
+    }
+
+    @ViewBuilder
+    private func fact(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(trimmed)
+                    .font(monospaced ? .system(.body, design: .monospaced) : .body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    // MARK: Recalls
+
+    @ViewBuilder
+    private var recallsSection: some View {
+        if vehicle.record?.vehicle != nil, let lookup = vehicle.record?.recalls {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(recallsTitle(lookup))
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("vehicle.recallsHeader")
+                if let note = vehicle.recallsNote {
+                    Label(note, systemImage: noteIcon(lookup.status))
+                        .font(.subheadline)
+                        .foregroundStyle(isNotChecked(lookup.status) ? AnyShapeStyle(VehicleStyle.warningText) : AnyShapeStyle(.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("vehicle.recallsNote")
+                }
+                modelPicker
+                ForEach(Array(lookup.recalls.enumerated()), id: \.offset) { _, recall in
+                    RecallRow(recall: recall)
+                }
+            }
+        }
+    }
+
+    private func recallsTitle(_ lookup: RecallLookup) -> String {
+        switch lookup.status {
+        case .checked:
+            let count = lookup.recalls.count
+            return "Recalls (\(count))"
+        case .noMatch, .notChecked, .needsModelPick:
+            return "Recalls"
+        }
+    }
+
+    private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
+        if case .notChecked = status { return true }
+        return false
+    }
+
+    private func noteIcon(_ status: RecallLookup.Status) -> String {
+        switch status {
+        case .notChecked: "wifi.exclamationmark"
+        case .needsModelPick: "list.bullet"
+        case .checked, .noMatch: "info.circle"
+        }
+    }
+
+    @ViewBuilder
+    private var modelPicker: some View {
+        let candidates = vehicle.modelCandidates
+        if !candidates.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(candidates, id: \.self) { name in
+                    Button {
+                        Task { await vehicle.pickModel(name) }
+                    } label: {
+                        Text(name).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(vehicle.phase == .checking)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("vehicle.modelPicker")
+        }
+    }
+}
+
+// MARK: - Recall row
+
+private struct RecallRow: View {
+    let recall: Recall
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                detail("Summary", recall.summary)
+                detail("Consequence", recall.consequence)
+                detail("Remedy", recall.remedy)
+                detail("Received", receivedText)
+                if recall.parkOutSide {
+                    Label("NHTSA advises parking outside", systemImage: "house.slash")
+                        .font(.footnote.weight(.semibold))
+                }
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if recall.parkIt {
+                    Label("Do Not Drive", systemImage: Severity.red.systemImage)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Severity.red.onColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Severity.red.color, in: Capsule())
+                }
+                Text(recall.component.isEmpty ? "Recall" : recall.component)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Campaign \(recall.campaignNumber)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityIdentifier("vehicle.recallRow")
+    }
+
+    private var receivedText: String {
+        recall.reportReceivedDate?.formatted(date: .long, time: .omitted) ?? recall.reportReceivedDateText
+    }
+
+    @ViewBuilder
+    private func detail(_ label: String, _ value: String) -> some View {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(trimmed)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// MARK: - Colours
+
+/// Severity text colours for the vehicle sheet, readable on the sheet surface in light and dark.
+private enum VehicleStyle {
+    static var warningText: Color {
+        SRGB.adaptive(light: Severity.yellow.textRGB(dark: false), dark: Severity.yellow.textRGB(dark: true))
+    }
+
+    static var errorText: Color {
+        SRGB.adaptive(light: Severity.red.textRGB(dark: false), dark: Severity.red.textRGB(dark: true))
+    }
+}

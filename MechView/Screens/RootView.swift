@@ -51,8 +51,13 @@ struct RootView: View {
                 onFinished: { showReport($0, replacing: route) },
                 onOpenReport: { showReport($0, replacing: nil) })
         case .report(let id):
-            ReportView(model: ReportViewModel(
-                runID: id, store: environment.store, pipeline: environment.pipeline, redactor: environment.redactor))
+            ReportView(
+                model: ReportViewModel(
+                    runID: id, store: environment.store, pipeline: environment.pipeline,
+                    redactor: environment.redactor),
+                makeVehicleModel: {
+                    VehicleViewModel(runID: id, store: environment.store, provider: environment.vehicleProvider)
+                })
         }
     }
 

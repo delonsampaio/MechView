@@ -3,6 +3,16 @@ import SwiftUI
 
 struct ReportView: View {
     @State var model: ReportViewModel
+    /// Builds the run's vehicle model. Called once, in `.task`, so a re-render of the parent never
+    /// allocates throwaway models.
+    let makeVehicleModel: @MainActor () -> VehicleViewModel
+    @State private var vehicle: VehicleViewModel?
+    @State private var showsVehicleSheet = false
+
+    init(model: ReportViewModel, makeVehicleModel: @escaping @MainActor () -> VehicleViewModel) {
+        _model = State(initialValue: model)
+        self.makeVehicleModel = makeVehicleModel
+    }
 
     var body: some View {
         ScrollView {
@@ -20,7 +30,8 @@ struct ReportView: View {
                     .accessibilityIdentifier("report.error")
             case .loaded:
                 if model.isEmpty {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 16) {
+                        vehicleCard
                         Text(model.emptyMessage)
                             .font(.body)
                             .multilineTextAlignment(.center)
@@ -36,7 +47,26 @@ struct ReportView: View {
         }
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.load() }
+        .task {
+            if vehicle == nil {
+                let created = makeVehicleModel()
+                vehicle = created
+                await created.load()
+            }
+            await model.load()
+        }
+        .sheet(isPresented: $showsVehicleSheet) {
+            if let vehicle {
+                VehicleSheet(vehicle: vehicle, onDone: { showsVehicleSheet = false })
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var vehicleCard: some View {
+        if let vehicle {
+            VehicleReportCard(vehicle: vehicle, onOpen: { showsVehicleSheet = true })
+        }
     }
 
     @ViewBuilder
@@ -57,6 +87,7 @@ struct ReportView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("report.date")
             }
+            vehicleCard
             CountsHeader(counts: model.counts)
             droppedNote
             ForEach(model.sections) { section in
