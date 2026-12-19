@@ -1,0 +1,5 @@
+// Base configuration for every MechView target.
+// The real Secrets.xcconfig is gitignored; "#include?" makes it optional so the
+// project builds with or without it. Copy Secrets.example.xcconfig to Secrets.xcconfig
+// (repo root) and put your Gemini key there.
+#include? "../Secrets.xcconfig"

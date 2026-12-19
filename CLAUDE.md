@@ -48,6 +48,12 @@ Never write Swift or create the Xcode project before Gate 4. Commit only when th
 
 **DVI domain rules** (baked into the default Pass 1 system instruction, `docs/SPEC.md` §8): thresholds (brake pads mm, tire tread /32", battery V), sort Red→Yellow→Green then Safety→Reliability→Maintenance (sort client-side too, don't trust the model), concise factual non-alarmist customer language, no invented prices or labor hours.
 
+## Build and test
+- Simulator: `iPhone 17 Pro iOS 27`, id `3C7D4B7A-F035-4AD7-89FF-B08256AF2516`. Always use the id; the plain name `iPhone 17 Pro` resolves to an iOS 26.5 simulator.
+- Build: `xcodebuild build -project MechView.xcodeproj -scheme MechView -destination 'id=3C7D4B7A-F035-4AD7-89FF-B08256AF2516'`
+- Test: same with `test` and `-parallel-testing-worker-count 2`. Package only: `swift test --package-path MechViewKit`.
+- Key: copy `Secrets.example.xcconfig` to `Secrets.xcconfig` (gitignored). `Config/Base.xcconfig` includes it optionally; `Config/Info.plist` exposes `GEMINI_API_KEY`. Without the file the key is an empty string.
+
 ## Working style
 - Read the spec before coding; follow TDD for `MechViewKit`.
 - Verify with real command output before claiming done (`swift test`, `xcodebuild`).
