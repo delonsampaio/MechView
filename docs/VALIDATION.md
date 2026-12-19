@@ -47,4 +47,19 @@ Observations (not bugs, for the final review):
 - Customer summaries mention thresholds ("above the 5/32nds threshold"); owner to decide whether that wording suits customers.
 - Xcode console output from the run was iOS system noise (pointer, LaunchServices, XPC, UIKit conversion messages); "Debug session ended with code 9: killed" is the app being stopped. No app errors, no key in the log.
 
+## 2026-12-19 — real iPhone clip (copied from the phone with `xcrun devicectl`)
+
+Clip: 25.4 s portrait 4K (3840×2160 with -90° rotation) .mov recorded on the owner's iPhone, 53 MB. The owner narrated defects that were NOT real (flat tire with a nail, cracked rear glass, fogged taillight) as a test of the app, so the frames are not expected to show a flat tire or a crack.
+
+| Check | Result |
+|---|---|
+| Export of 4K portrait source | 1280×720 coded with -90° rotation (displays 720×1280 upright); frames extracted upright (899×1600) |
+| Spoken findings | 3 of 3 captured (rear left tire, rear glass, right rear taillight), all Red/safety, transcripts match the narration |
+| Invented findings | none |
+| Pass 1 call time | 9.9 s for the 25 s clip (`gemini-4-hydrogen`, fps 1.0, thinking medium) |
+| Timestamps | whole seconds only (4, 15, 20): consistent with ~1 FPS sampling |
+| Pass 2 boxes | taillight: tight and correct; tire: whole tire; rear glass: whole frame (no visible defect to find) |
+
+Notes: the narrated defects were fictional, so on-target arrows cannot be judged for the tire and glass; the app reported what was said. Timestamp drift against a REAL defect is still untested (the 2-minute real-defect clip will tell).
+
 ## Validation matrix (SPEC §12): first pass done, details above. Still open: real iPhone-recorded clips, fps 1.0 vs 2.0, timings and raw JSON from the container, a clip over 2 minutes.
