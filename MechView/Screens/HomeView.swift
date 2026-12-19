@@ -54,7 +54,12 @@ struct HomeView: View {
             "This video is longer than 3 minutes",
             isPresented: confirmBinding, titleVisibility: .visible
         ) {
-            Button("Analyze anyway") { Task { await finishConfirmedImport() } }
+            Button("Analyze anyway") {
+                // Claim synchronously: the dialog's binding reset (which cancels) runs right after this.
+                if let claimed = model.claimPendingImport() {
+                    Task { handle(await model.runConfirmedImport(claimed)) }
+                }
+            }
             Button("Cancel", role: .cancel) { model.cancelPendingImport() }
         } message: {
             Text("Long videos take longer to upload and analyze, and may use more of your Gemini quota.")
@@ -114,10 +119,6 @@ struct HomeView: View {
         } catch {
             model.errorMessage = "That video couldn't be loaded. Pick a different one."
         }
-    }
-
-    private func finishConfirmedImport() async {
-        handle(await model.confirmPendingImport())
     }
 
     private func handle(_ outcome: ImportOutcome) {

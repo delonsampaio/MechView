@@ -69,6 +69,41 @@ private actor FakePipeline: PipelineControlling {
     }
 }
 
+/// `start` blocks until released, so a test can look at the screen while a retry is under way.
+private actor GatedPipeline: PipelineControlling {
+    private var startCalled = false
+    private var callWaiters: [CheckedContinuation<Void, Never>] = []
+    private var release: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func start(run: UUID, config: GeminiRunConfig) async {
+        startCalled = true
+        for waiter in callWaiters { waiter.resume() }
+        callWaiters = []
+        if released { return }
+        await withCheckedContinuation { release = $0 }
+    }
+
+    func waitUntilStartCalled() async {
+        if startCalled { return }
+        await withCheckedContinuation { callWaiters.append($0) }
+    }
+
+    func releaseStart() {
+        released = true
+        release?.resume()
+        release = nil
+    }
+
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {}
+    func updates() async -> AsyncStream<RunState> {
+        AsyncStream { $0.finish() }
+    }
+    func report(for run: UUID) async throws -> InspectionReport {
+        throw ReportPipelineError.reportNotFound(run)
+    }
+}
+
 /// A store whose `state(for:)` first runs a hook, then answers from the real store.
 private struct HookedStore: InspectionStore {
     let base: FileInspectionStore
@@ -176,7 +211,7 @@ private func homeModel(
 
 @MainActor
 private func runModel(
-    _ rig: Rig, run: UUID, pipeline: FakePipeline = FakePipeline(), idle: FakeIdleTimer = FakeIdleTimer()
+    _ rig: Rig, run: UUID, pipeline: any PipelineControlling = FakePipeline(), idle: FakeIdleTimer = FakeIdleTimer()
 ) -> RunViewModel {
     RunViewModel(
         runID: run, store: rig.store, pipeline: pipeline, configProvider: FixedConfig(), idleTimer: idle)
@@ -425,6 +460,134 @@ struct ViewModelTests {
         #expect(await pipeline.subscriptions == 1)
     }
 
+    /// The dialog resets its binding (which cancels) right after the button action, before any
+    /// deferred work runs. The claim made synchronously in the action must survive that.
+    @Test func confirmedImportSurvivesTheDialogBindingReset() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let pipeline = FakePipeline()
+        let copy = try rig.makePickerCopy()
+        let model = homeModel(rig, pipeline: pipeline, duration: 300)
+        #expect(await model.importVideo(copy) == .needsConfirmation)
+
+        let claimed = try #require(model.claimPendingImport())   // button action
+        model.cancelPendingImport()                              // binding reset
+        #expect(exists(copy), "cancel after a claim must not delete the claimed copy")
+        #expect(!model.pendingLongImport)
+
+        let outcome = await model.runConfirmedImport(claimed)    // deferred Task body
+        guard case .started(let runID) = outcome else {
+            Issue.record("expected .started, got \(outcome)")
+            return
+        }
+        await model.pipelineStartTask?.value
+        #expect(!exists(copy))
+        #expect(try await rig.store.listRuns().map(\.id) == [runID])
+        #expect(await pipeline.startedRuns == [runID])
+    }
+
+    @Test func cancelWithoutClaimDeletesTheTempCopy() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let copy = try rig.makePickerCopy()
+        let model = homeModel(rig, duration: 300)
+        #expect(await model.importVideo(copy) == .needsConfirmation)
+
+        model.cancelPendingImport()
+
+        #expect(!exists(copy))
+        #expect(!model.pendingLongImport)
+        #expect(model.claimPendingImport() == nil)
+        #expect(try await rig.store.listRuns().isEmpty)
+    }
+
+    @Test func claimingTwiceReturnsNilTheSecondTime() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let copy = try rig.makePickerCopy()
+        let model = homeModel(rig, duration: 300)
+        #expect(await model.importVideo(copy) == .needsConfirmation)
+
+        #expect(model.claimPendingImport() != nil)
+        #expect(model.claimPendingImport() == nil)
+        #expect(exists(copy), "claiming alone deletes nothing")
+    }
+
+    @Test func headerShowsWorkingNotFailureWhileRetrying() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let failed = try await rig.makeRun { $0.stage = .failed; $0.failureMessage = "boom" }
+        let done = try await rig.makeRun { $0.stage = .rendered }
+
+        let failedModel = runModel(rig, run: failed.id, pipeline: GatedPipeline())
+        await failedModel.observe()
+        #expect(failedModel.headerState == .failed)
+
+        let doneModel = runModel(rig, run: done.id)
+        await doneModel.observe()
+        #expect(doneModel.headerState == .done)
+
+        // While `start` is still running for the retry, the old failure must not show.
+        let gated = GatedPipeline()
+        let retrying = runModel(rig, run: failed.id, pipeline: gated)
+        await retrying.observe()
+        let retryTask = Task { await retrying.retry() }
+        await gated.waitUntilStartCalled()
+        #expect(retrying.headerState == .working)
+        #expect(retrying.statusText == "Retrying\u{2026}")
+        #expect(retrying.failureMessage == nil)
+        await gated.releaseStart()
+        await retryTask.value
+        #expect(retrying.headerState == .failed, "back to the stored state once the retry call returns")
+    }
+
+    // MARK: Auto-resume
+
+    @Test func openingAnOrphanedActiveRunResumesItExactlyOnce() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .uploading }
+        let pipeline = FakePipeline()
+        let model = runModel(rig, run: state.id, pipeline: pipeline)
+
+        await model.observe()
+        await model.resumeTask?.value
+
+        #expect(await pipeline.startedRuns == [state.id])
+    }
+
+    @Test func openingAFinishedRunStartsNothing() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .rendered }
+        let pipeline = FakePipeline()
+        let model = runModel(rig, run: state.id, pipeline: pipeline)
+
+        await model.observe()
+        await model.resumeTask?.value
+
+        #expect(model.resumeTask == nil)
+        #expect(await pipeline.startedRuns.isEmpty)
+    }
+
+    @Test func idleTimerIsOffWhenTheRunEndsFailed() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .uploading }
+        var failed = state
+        failed.stage = .failed
+        failed.failureMessage = "offline"
+        let idle = FakeIdleTimer()
+        let model = runModel(rig, run: state.id, pipeline: FakePipeline(batches: [[failed]]), idle: idle)
+        model.screenAppeared()
+
+        await model.observe()  // reads `.uploading`, then the stream delivers `.failed`
+
+        #expect(idle.values.contains(true), "awake while the run was active")
+        #expect(model.stage == .failed)
+        #expect(!idle.current, "a failed run lets the screen sleep")
+    }
+
     // MARK: Home list
 
     @Test func homeListShowsCountAndWorstSeverityFromState() async throws {
@@ -523,7 +686,8 @@ struct ViewModelTests {
         // Confirming creates the run, deletes the copy and starts the pipeline.
         let copy2 = try rig.makePickerCopy()
         #expect(await model.importVideo(copy2) == .needsConfirmation)
-        let confirmed = await model.confirmPendingImport()
+        let claimed = try #require(model.claimPendingImport())
+        let confirmed = await model.runConfirmedImport(claimed)
         guard case .started(let runID) = confirmed else {
             Issue.record("expected .started, got \(confirmed)")
             return

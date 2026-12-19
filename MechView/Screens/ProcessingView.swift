@@ -35,11 +35,12 @@ struct ProcessingView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            if model.isActive || model.stage == nil {
+            switch model.headerState {
+            case .working:
                 ProgressView()
-            } else if model.failureMessage != nil {
+            case .failed:
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Severity.red.color)
-            } else {
+            case .done:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Severity.green.color)
             }
             Text(model.statusText)

@@ -74,7 +74,8 @@ final class HomeViewModel {
     /// The detached task that runs the pipeline for the newest import. Tests await it.
     private(set) var pipelineStartTask: Task<Void, Never>?
 
-    private struct PendingImport {
+    /// A long clip waiting for the user's decision. Whoever holds it owns its temp copy.
+    struct PendingImport: Sendable {
         let url: URL
         let durationSeconds: Double
     }
@@ -138,12 +139,21 @@ final class HomeViewModel {
         return reject(keyProblem, deleting: url)
     }
 
-    func confirmPendingImport() async -> ImportOutcome {
-        guard let pending else { return .failed("There is no video waiting for confirmation.") }
-        self.pending = nil
-        return await createRunAndStart(pending.url, durationSeconds: pending.durationSeconds)
+    /// Takes the waiting import out of the model, synchronously. The confirmation dialog resets its
+    /// binding (which calls `cancelPendingImport`) in the same pass as the button action, so the
+    /// button must claim the import before it starts any async work. After a claim,
+    /// `cancelPendingImport` has nothing left to delete and the claimant owns the temp copy.
+    func claimPendingImport() -> PendingImport? {
+        defer { pending = nil }
+        return pending
     }
 
+    /// Imports a claimed long clip. Deletes its temp copy on every path.
+    func runConfirmedImport(_ claimed: PendingImport) async -> ImportOutcome {
+        await createRunAndStart(claimed.url, durationSeconds: claimed.durationSeconds)
+    }
+
+    /// Deletes the temp copy of an import still waiting (Cancel, or the dialog being dismissed).
     func cancelPendingImport() {
         discardPending()
     }
@@ -252,6 +262,18 @@ final class RunViewModel {
 
     // MARK: Derived state
 
+    enum HeaderState: Equatable { case working, failed, done }
+
+    /// What the header shows. A retry under way is `.working`, never the old failure.
+    var headerState: HeaderState {
+        if isRetrying { return .working }
+        switch stage {
+        case .failed: return .failed
+        case .rendered: return .done
+        default: return .working
+        }
+    }
+
     var stage: RunStage? { state?.stage }
     var isFinished: Bool { stage == .rendered }
     /// Work is in progress: not done and not failed.
@@ -261,6 +283,7 @@ final class RunViewModel {
     }
 
     var statusText: String {
+        if isRetrying { return "Retrying\u{2026}" }
         guard let stage else { return "Saving video\u{2026}" }
         return Self.statusText(for: stage)
     }
