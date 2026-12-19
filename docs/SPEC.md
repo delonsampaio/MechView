@@ -184,9 +184,9 @@ The client sorts again with `FindingSorter` (deterministic; ties break by `times
 - `ArrowGeometry.callout(box:imageSize:) -> Arrow(tail, tip)`:
   Pixel coordinates use a top-left origin (`ymin = 0` is the top edge).
   1. Rank the four sides by free image space beyond the box edge. Ties break in the order top, left, right, bottom.
-  2. Tip sits at the middle of that box edge, offset outward by a gap (≈ 1.5 % of the short image side) so it does not cover the defect. The tip is then clamped to stay at least an edge inset (≈ 2 % of the short side) inside the image, so strokes and the outline never clip.
-  3. Tail is a fixed length away (≈ 12 % of the short side), also clamped inside the image. If the tail would be shorter than a minimum (≈ 6 % of the short side) on this side, try the next-ranked side.
-  4. If **no side** has room (box covers most of the frame, or all four sides fail step 3), draw **no arrow**: render only a thin box outline. An arrow into the middle of a huge box would cover the defect, which is an anti-goal.
+  2. The tip sits at the middle of that box edge, offset outward by a gap (≈ 1.5 % of the short image side) so it does not cover the defect. **The tip is never moved sideways**, so the arrow always points at the box; it must stay at least 1 px inside the image, otherwise that side fails. (Changed after the Pause A review: clamping the tip into the image inset made arrows for corner-hugging boxes point beside the box.)
+  3. Tail is a fixed length away (≈ 12 % of the short side) and is clamped inside the edge inset (≈ 2 % of the short side), so the shaft may tilt slightly. If the tail would be shorter than a minimum (≈ 6 % of the short side) on this side, try the next-ranked side.
+  4. Non-finite or non-positive image sizes, and non-finite boxes, produce no arrow. If **no side** has room (box covers most of the frame, or all four sides fail step 3), draw **no arrow**: render only a thin box outline. An arrow into the middle of a huge box would cover the defect, which is an anti-goal.
 - Rendering (app target): `UIGraphicsImageRenderer` draws the arrow (severity-colored with a white outline for contrast) plus an optional thin box outline onto the frame. No `GeometryReader` mapping anywhere. The frame orientation is already correct because of `appliesPreferredTrackTransform`.
 
 ## 10. UI (M1)

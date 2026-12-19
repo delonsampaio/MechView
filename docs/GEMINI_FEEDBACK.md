@@ -324,3 +324,43 @@ Review of [2026-12-18-mechview-m1.md](file:///Users/delonsampaio/Desktop/VSCode%
 - **[5 Steps / 6 Ordering] Tasks 5, 9–13:** Split oversized Tasks 9, 10, 13; move `SecretsLoader`, `importCheck`, and Task 11 before simulator tests; avoid mid-step doc edits (Tasks 5, 11); clarify `pass1.json` format, `Double` "same second" bucketing, retrying 500-failed `pass2/<id>.json`, and SPEC §2/§10 camera optionality.
 - **[7 Review Focus] Tasks 8–13 (Plan L24–30):** Keep #2 and #3; replace `NaN`/same-second/schema-blocked counts with likelier failures: (1) screen-lock dropping `URLSession` mid-upload/Pass-1; (2) 90°-rotated/HDR-shifted portrait frames; (3) speech-to-camera lag + fallback frame mismatch; (4) hallucinations or resting-voltage rules applied to running engines; (5) double-copied 4K originals filling disk.
 - **[8 Gemini API] Tasks 6, 7:** Confirmed: `videoMetadata.fps` + part order (https://ai.google.dev/gemini-api/docs/video-understanding), `responseJsonSchema`, Files API envelopes/48 h expiry. **Unverified:** REST `fps <= 24` cap, Hydrogen ignoring `temperature`, `X-Goog-Upload-URL` accepting `x-goog-api-key`.
+## Pause A — Prompt 4 review of Tasks 1-5 (VS Code Gemini, Neon, 2026-12-18)
+
+_Raw answer, unedited._
+
+### Must-Fix (Bugs & Spec Violations)
+
+1. **`Pass2Result.validBox` ignores `found == false` (SPEC §7.2)** — [Pass2Result.swift:19-21](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Models/Pass2Result.swift#L19-L21)
+   - If the model returns `{"found": false, "box_2d": [100,200,300,400]}`, `validBox` still returns a box. Guard `found` first: `guard found else { return nil }`.
+   - Conversely, when `found == true` with an invalid/non-int `box_2d`, `found` remains `true` ([Pass2Result.swift:31-32](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Models/Pass2Result.swift#L31-L32)); normalize `found` on decode or enforce `validBox` as the sole presence check so callers don't skip SPEC §6.4/§7.2 fallback.
+
+2. **`ArrowGeometry.callout` traps on `NaN`/infinite `imageSize` and breaks sort invariants on `NaN` `box`** — [ArrowGeometry.swift:68-85](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Geometry/ArrowGeometry.swift#L68-L85)
+   - `min(1000, .nan)` evaluates to `1000`, and `(.infinity, .infinity)` yields `imageSize.width - inset == .nan`, trapping in `ClosedRange` at lines 75–76. `NaN` box coordinates also break `.sorted` strict weak ordering at line 84. Guard `isFinite` on `imageSize` and all four box edges before computing ranges.
+
+3. **`FindingSorter.sorted` violates strict weak ordering on `NaN`; `clamp` leaks `+.infinity`** — [FindingSorter.swift:12](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Sorting/FindingSorter.swift#L12), [FindingSorter.swift:33-38](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Sorting/FindingSorter.swift#L33-L38)
+   - Unlike `assigningIDs`, `sorted` does not sanitize `NaN`: equal severity/category inputs `(2.0, .nan, 1.0)` create a cycle `A < B < C < A` via `lhs.offset < rhs.offset`, risking a runtime trap or broken order.
+   - `clamp` lets `+.infinity` pass through unchanged when `videoDuration == nil`; handle `!t.isFinite` (e.g., map non-finite or `-.infinity` to `0`, and guard `+.infinity`).
+
+4. **Perpendicular tip clamping aims tiny corner arrows away from the defect (SPEC §9 edge case)** — [ArrowGeometry.swift:89-94](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Geometry/ArrowGeometry.swift#L89-L94)
+   - On `1000×1000` with `box = (0, 0, 10, 10)`, `side = .right` clamps `tip.y` to `inset = 20`, placing a horizontal arrow along `y = 20` completely below `box.maxY = 10` (pointing at empty space). Note SPEC §9 step 2 literally specifies clamping the tip, so this is a spec/geometry edge case to resolve (e.g., angle the shaft toward `edge`, or keep the tip aligned if unclipped).
+
+5. **`Finding` drops valid findings when `id` is omitted or non-string (SPEC §5.2, §7.1)** — [Finding.swift:60](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Models/Finding.swift#L60)
+   - The spec states the model's `id` is ignored and replaced client-side (`f1…`), so requiring `c.decode(String.self, forKey: .id)` drops otherwise valid findings; default via `(try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""`.
+
+6. **`GEMINI_API_KEY` is undefined when `Secrets.xcconfig` is absent** — [Base.xcconfig:5](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/Config/Base.xcconfig#L5), [Info.plist:6](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/Config/Info.plist#L6)
+   - `#include?` is valid optional syntax (confirmed in Apple docs), but without `GEMINI_API_KEY =` above line 5, an absent `Secrets.xcconfig` leaves the build setting undefined and `Info.plist` may retain literal `"$(GEMINI_API_KEY)"` instead of `""` (**unverified** in official Apple docs), violating [CLAUDE.md:55](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L55).
+
+---
+
+### Suggestions (Tests, Concurrency & Project Setup)
+
+- **Test blind spots & missing edge cases:**
+  - [NormalizedBoxTests.swift:12-17](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Tests/MechViewKitTests/NormalizedBoxTests.swift#L12-L17): `x` and `y` both equal `200`, so swapping `origin.x`/`origin.y` with their scales still passes; pick asymmetric inputs, and add landscape sizes, tiny/edge boxes, non-finite `CGSize`, and `Pass2Result` with `found: false` + valid `box_2d`.
+  - [ArrowGeometryTests.swift:27](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Tests/MechViewKitTests/ArrowGeometryTests.swift#L27), [ArrowGeometryTests.swift:64-68](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Tests/MechViewKitTests/ArrowGeometryTests.swift#L64-L68): `expectArrow` uses half-open `CGRect.contains` (misses a tip on `maxX`/`maxY`) and skips `segmentIntersects`; `cornerBoxStaysInside` never checks tie-break (`right` > `bottom`). Add explicit portrait, tiny corner `(0,0,5,5)`, all four edges, and `NaN`/infinite `box`/`imageSize` tests.
+  - [Pass1DecoderTests.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Tests/MechViewKitTests/Pass1DecoderTests.swift) & [FindingSorterTests.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Tests/MechViewKitTests/FindingSorterTests.swift): add bad `category`, missing/wrong-typed fields, `dtc_codes: null`, negative `timestamp_seconds` (clarify drop vs clamp against SPEC §7.1), `sorted` with `NaN`, and `assigningIDs` with `+.infinity`.
+- **Xcode project & unreviewed files** ([project.pbxproj](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView.xcodeproj/project.pbxproj)):
+  - Deployment target (`18.0`), Swift mode (`6.0`), `Sendable` conformances, and `Foundation`/`CoreGraphics`-only imports all conform; no Swift 6 concurrency issues found in reviewed sources.
+  - Shared `.xcscheme` and `MechViewKit/Package.swift` were not in the provided `@file` paths and were not inspected.
+  - `MechViewTests` ([project.pbxproj:114-134](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView.xcodeproj/project.pbxproj#L114-L134)) does not link `MechViewKit` or set `LD_RUNPATH_SEARCH_PATHS`; app-target tests importing `MechViewKit` may fail to resolve it (**unverified**). Local package linking on `MechView` (`XCLocalSwiftPackageReference` + `XCSwiftPackageProductDependency`) looks standard (`objectVersion = 90` **unverified**).
+  - Attach `Base.xcconfig` to the `MechView` target rather than project-wide ([project.pbxproj:214,244](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView.xcodeproj/project.pbxproj#L214-L244)) so `GEMINI_API_KEY` isn't exposed to `MechViewTests`; never paste `xcodebuild -showBuildSettings` output.
+  - Consider `Codable, Equatable` on `DroppedFinding` ([Pass1Decoder.swift:4](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Models/Pass1Decoder.swift#L4)) for `pass1.json` (SPEC §5.2).
