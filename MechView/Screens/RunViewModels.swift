@@ -340,7 +340,7 @@ final class RunViewModel {
         case .saved: "Compressing\u{2026}"
         case .compressed, .uploading: "Uploading\u{2026}"
         case .uploaded: "Analyzing the video\u{2026}"
-        case .pass1Done: "Finding the defects\u{2026}"
+        case .pass1Done: "Locating parts in frames\u{2026}"
         case .pass2Done: "Drawing callouts\u{2026}"
         case .rendered: "Done"
         case .failed: "Something went wrong"
@@ -513,13 +513,16 @@ struct ReportCard: Identifiable, Equatable {
     let id: String
     let severity: Severity
     let component: String
-    /// `"\u{2014}"` when no measurement was spoken.
-    let measuredValueText: String
+    /// `nil` when no measurement was spoken (the card then omits the line).
+    let measuredValue: String?
     let customerSummary: String
     let transcript: String
     let hasArrow: Bool
     /// The annotated image, else the raw frame, else nothing (missing files are tolerated).
     let imageURL: URL?
+
+    /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
+    var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }
 }
 
 struct ReportSection: Identifiable, Equatable {
@@ -546,8 +549,9 @@ final class ReportViewModel {
     private(set) var sections: [ReportSection] = []
     private(set) var counts: [SeverityCount] = Severity.allCases.map { SeverityCount(severity: $0, count: 0) }
 
-    let emptyMessage = "No findings were detected in this video. Check that the mechanic narrated the inspection."
-    static let missingValue = "\u{2014}"
+    let emptyMessage = "No issues were reported in this inspection."
+    /// When the inspection was recorded (the run's creation), else when the report was made.
+    private(set) var inspectionDate: Date?
 
     /// A loaded report with no findings. Never true while loading or after an error.
     var isEmpty: Bool { phase == .loaded && sections.isEmpty }
@@ -566,6 +570,7 @@ final class ReportViewModel {
         do {
             let report = try await pipeline.report(for: runID)
             let state = try? await store.state(for: runID)
+            inspectionDate = state?.createdAt ?? report.createdAt
             var revision = state?.revision ?? 0
             if let state, let found = await store.latestReportRevision(for: state) { revision = found }
             build(from: report, revision: revision)
@@ -595,7 +600,7 @@ final class ReportViewModel {
             id: finding.id,
             severity: finding.severity,
             component: finding.component,
-            measuredValueText: measured.isEmpty ? Self.missingValue : measured,
+            measuredValue: measured.isEmpty ? nil : measured,
             customerSummary: finding.customerSummary,
             transcript: finding.techTranscript,
             hasArrow: entry.hasArrow,

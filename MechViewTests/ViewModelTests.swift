@@ -325,7 +325,7 @@ struct ViewModelTests {
         #expect(model.phase == .loaded)
         #expect(model.isEmpty)
         #expect(model.sections.isEmpty)
-        #expect(model.emptyMessage == "No findings were detected in this video. Check that the mechanic narrated the inspection.")
+        #expect(model.emptyMessage == "No issues were reported in this inspection.")
         #expect(model.counts.allSatisfy { $0.count == 0 })
     }
 
@@ -389,11 +389,11 @@ struct ViewModelTests {
 
         let cards = model.sections.flatMap(\.cards)
         #expect(cards.count == 2)
-        #expect(cards[0].measuredValueText == "\u{2014}")
+        #expect(cards[0].measuredValue == nil, "no measurement: the card omits the line")
         #expect(cards[0].customerSummary == longSummary)
         #expect(!cards[0].hasArrow)
         #expect(cards[0].transcript == "Front pads at three mil.")
-        #expect(cards[1].measuredValueText == "12.6 V")
+        #expect(cards[1].measuredValue == "12.6 V")
     }
 
     @Test func cardImagePrefersAnnotatedThenFrameThenNone() async throws {
@@ -420,6 +420,31 @@ struct ViewModelTests {
         #expect(cards[0].imageURL == rig.store.url(for: .annotated(1, "f1"), run: state.id))
         #expect(cards[1].imageURL == rig.store.url(for: .frame(1, "f2"), run: state.id))
         #expect(cards[2].imageURL == nil)
+    }
+
+    @Test func reportShowsInspectionDateAndNoArrowNoteOnlyWithAFrame() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .rendered; $0.revision = 1 }
+        let entries = [
+            ReportFinding(finding: finding("f1", .red), hasArrow: false),
+            ReportFinding(finding: finding("f2", .yellow), hasArrow: false),
+            ReportFinding(finding: finding("f3", .green), hasArrow: true),
+        ]
+        try await rig.writeReport(report(state.id, entries), revision: 1, run: state.id)
+        try await rig.store.write(Data([1]), .frame(1, "f1"), run: state.id)
+        let pipeline = FakePipeline()
+        await pipeline.setReport(.success(report(state.id, entries)))
+        let model = ReportViewModel(runID: state.id, store: rig.store, pipeline: pipeline)
+        #expect(model.inspectionDate == nil)
+
+        await model.load()
+
+        #expect(model.inspectionDate == state.createdAt)
+        let cards = model.sections.flatMap(\.cards)
+        #expect(cards[0].showsNoArrowNote, "a frame exists but no arrow was placed on it")
+        #expect(!cards[1].showsNoArrowNote, "no image at all: nothing to say about an arrow")
+        #expect(!cards[2].showsNoArrowNote, "has an arrow")
     }
 
     // MARK: Processing
@@ -480,7 +505,7 @@ struct ViewModelTests {
 
         let expected: [(RunStage, String)] = [
             (.saved, "Compressing\u{2026}"), (.compressed, "Uploading\u{2026}"), (.uploading, "Uploading\u{2026}"),
-            (.uploaded, "Analyzing the video\u{2026}"), (.pass1Done, "Finding the defects\u{2026}"),
+            (.uploaded, "Analyzing the video\u{2026}"), (.pass1Done, "Locating parts in frames\u{2026}"),
             (.pass2Done, "Drawing callouts\u{2026}"), (.rendered, "Done"),
         ]
         for (stage, text) in expected {
@@ -542,7 +567,7 @@ struct ViewModelTests {
         await model.observe()
 
         #expect(model.state?.stage == .pass1Done)
-        #expect(model.statusText == "Finding the defects\u{2026}")
+        #expect(model.statusText == "Locating parts in frames\u{2026}")
         #expect(await pipeline.subscriptions == 1)
     }
 

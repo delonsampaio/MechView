@@ -38,6 +38,12 @@ struct ReportView: View {
 
     private var loadedContent: some View {
         LazyVStack(alignment: .leading, spacing: 16, pinnedViews: []) {
+            if let date = model.inspectionDate {
+                Text("Inspected \(date.formatted(date: .long, time: .omitted))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("report.date")
+            }
             CountsHeader(counts: model.counts)
             ForEach(model.sections) { section in
                 ForEach(section.cards) { card in
@@ -60,9 +66,11 @@ private struct CountsHeader: View {
                     Text(entry.severity.label).font(.caption)
                 }
                 .frame(maxWidth: .infinity, minHeight: 60)
-                .foregroundStyle(entry.severity.onColor)
-                .background(entry.severity.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .opacity(entry.count == 0 ? 0.45 : 1)
+                // A zero count is a quiet neutral tile, not a faded one: fading the text would drop it below AA.
+                .foregroundStyle(entry.count == 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(entry.severity.onColor))
+                .background(
+                    entry.count == 0 ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(entry.severity.color),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
         }
@@ -81,8 +89,8 @@ private struct FindingCardView: View {
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
                 image
-                if !card.hasArrow {
-                    Label("Arrow not placed", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                if card.showsNoArrowNote {
+                    Label("No arrow for this finding", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -108,7 +116,9 @@ private struct FindingCardView: View {
             Image(systemName: card.severity.systemImage)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.component).font(.headline)
-                Text("Measured: \(card.measuredValueText)").font(.subheadline)
+                if let measured = card.measuredValue {
+                    Text("Measured: \(measured)").font(.subheadline)
+                }
             }
             Spacer(minLength: 8)
             Text(card.severity.label).font(.caption.weight(.bold))

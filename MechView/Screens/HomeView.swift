@@ -189,8 +189,8 @@ private struct StatusChip: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(tint.opacity(0.18), in: Capsule())
-            .foregroundStyle(tint)
+            .background(status.tintRGB.color.opacity(RunRowStatus.chipTintOpacity), in: Capsule())
+            .foregroundStyle(status.chipText)
     }
 
     private var title: String {
@@ -199,15 +199,6 @@ private struct StatusChip: View {
         case .failed: "Failed"
         case .partial: "Partial"
         case .ready: "Ready"
-        }
-    }
-
-    private var tint: Color {
-        switch status {
-        case .processing: .blue
-        case .failed: Severity.red.color
-        case .partial: Severity.yellow.color
-        case .ready: Severity.green.color
         }
     }
 }
