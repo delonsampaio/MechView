@@ -94,6 +94,8 @@ public enum RunFile: Sendable, Equatable {
     case pass2(Int, String)
     case annotated(Int, String)
     case report(Int)
+    /// The vehicle for the whole inspection (VIN, decode, recalls). One per run, not per revision.
+    case vehicle
 
     /// Path relative to the run folder.
     public var relativePath: String {
@@ -107,6 +109,7 @@ public enum RunFile: Sendable, Equatable {
         case .pass2(let r, let id): return "r\(r)/pass2/\(Self.safeID(id)).json"
         case .annotated(let r, let id): return "r\(r)/annotated/\(Self.safeID(id)).jpg"
         case .report(let r): return "r\(r)/report.json"
+        case .vehicle: return "vehicle.json"
         }
     }
 

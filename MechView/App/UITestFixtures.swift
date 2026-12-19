@@ -25,6 +25,8 @@ enum UITestFixture: String, Sendable {
     case reportBroken = "report-broken"
     /// No runs and no usable API key: Home shows the key banner and import is disabled.
     case keyMissing = "key-missing"
+    /// The mixed report, plus a vehicle provider that decodes any valid VIN to a BMW X3 with two recalls.
+    case vehicleReady = "vehicle-ready"
 
     static let launchArgument = "-UITestFixture"
 
@@ -53,7 +55,50 @@ extension AppEnvironment {
             configProvider: DefaultRunConfigProvider(),
             playgroundConfig: playgroundConfig,
             keyProblem: fixture == .keyMissing
-                ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil)
+                ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil,
+            vehicleProvider: fixture == .vehicleReady ? ReadyVehicleProvider() : FixtureVehicleProvider())
+    }
+}
+
+// MARK: - Fake vehicle provider
+
+/// Answers like a healthy NHTSA: any VIN decodes to a trusted BMW X3, with two recalls, one of them "park it".
+/// Never touches the network.
+struct ReadyVehicleProvider: VehicleDataProvider {
+    func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo {
+        VehicleInfo(
+            vin: vin.value, modelYear: "2011", make: "BMW", model: "X3", trim: "xDrive35i",
+            bodyClass: "Sport Utility Vehicle (SUV)/Multi-Purpose Vehicle (MPV)",
+            engine: "3.0L L6 DOHC 24V", driveType: "AWD/All-Wheel Drive", plantCountry: "UNITED STATES (USA)",
+            errorCodes: ["0"], errorText: "0 - VIN decoded clean. Check Digit (9th position) is correct",
+            suggestedVIN: "", trusted: true, decodedAt: Date())
+    }
+
+    func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup {
+        RecallLookup(
+            status: .checked, queriedMake: vehicle.make, queriedModel: modelOverride ?? vehicle.model,
+            queriedYear: vehicle.modelYear,
+            recalls: [
+                Recall(
+                    campaignNumber: "00V000001", component: "FUEL SYSTEM, GASOLINE:DELIVERY:FUEL PUMP",
+                    summary: "The fuel pump may fail, causing the engine to stall while driving.",
+                    consequence: "An engine stall increases the risk of a crash.",
+                    remedy: "Dealers will replace the fuel pump free of charge.",
+                    reportReceivedDateText: "01/03/2020", reportReceivedDate: nil, manufacturer: "BMW of North America, LLC",
+                    notes: nil, parkIt: true, parkOutSide: false, overTheAirUpdate: false),
+                Recall(
+                    campaignNumber: "00V000002", component: "BACK OVER PREVENTION:REAR VISIBILITY",
+                    summary: "The rear camera image may not display.",
+                    consequence: "A missing camera image can reduce rear visibility.",
+                    remedy: "Dealers will update the software free of charge.",
+                    reportReceivedDateText: "15/06/2021", reportReceivedDate: nil, manufacturer: "BMW of North America, LLC",
+                    notes: nil, parkIt: false, parkOutSide: false, overTheAirUpdate: true),
+            ],
+            fetchedAt: Date())
+    }
+
+    func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
+        try await recalls(for: vehicle, modelOverride: nil)
     }
 }
 
@@ -149,7 +194,7 @@ enum FixtureBuilder {
             durationSeconds: 95, stage: .rendered, revision: 1)
         do {
             switch fixture {
-            case .reportMixed:
+            case .reportMixed, .vehicleReady:
                 let report = try await seed(
                     store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
                 return [runID: report]

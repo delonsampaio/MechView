@@ -36,7 +36,8 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentProvider`, `DTCLookup`, `ReportRenderer` -> exporter, `InspectionStore`.
 - [ ] Purpose-built bay camera UI: flashlight toggle, pause/resume, live mic audio meter for noisy bays
 - [ ] Technician Draft Editor: edit AI summaries, override Red/Yellow/Green severity, scrub ±2 s to pick a sharper still frame, manually drag/adjust arrows or add callouts, mute/trim the clip
-- [ ] VIN and license-plate camera scanning (`VisionKit`) -> NHTSA vPIC decode + open NHTSA Recalls
+- [x] Typed-VIN entry -> NHTSA vPIC decode + model-level NHTSA recalls on the report (slice 1, branch `m2-vehicle`, design in `docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md`)
+- [ ] VIN and license-plate camera scanning (`VisionKit`), slice 1b (plates have no free lookup source)
 - [ ] Offline bundled `OBDex` (CC0-1.0) DTC lookup dictionary
 - [ ] Local vehicle inspection history, including previously declined/recommended work
 - [ ] Basic shop profile (shop name, logo, phone) + polished PDF and native share-sheet export

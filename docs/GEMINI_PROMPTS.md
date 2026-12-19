@@ -282,3 +282,41 @@ Part 2: Audit the four enterprise seams listed in the spec section "Enterprise a
 
 Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Order findings by severity (must-fix vs suggestion). Keep the answer under 900 words.
 ```
+
+---
+
+## Prompt 9 — M2 slice 1 research: VIN decode, recalls, VIN scanning [FOR VS CODE GEMINI]
+**Model: Carbon** (API facts must be verified against official docs; this feeds a spec). Research only: no code changes.
+
+```
+Act as a read-only researcher. First read @GEMINI.md and follow its rules, then @docs/ROADMAP.md (Milestone 2) and @docs/SPEC.md section 15. I am planning the first Milestone 2 slice for an iOS app (Swift 6, SwiftUI, native frameworks only): the mechanic enters or scans a VIN, the app decodes the vehicle with NHTSA's free vPIC API and lists open recalls, and shows them on an inspection report. The VIN goes only to NHTSA, never to an AI model. Answer each question below, cite official URLs (nhtsa.gov, vpic.nhtsa.dot.gov, developer.apple.com), and mark anything you could not confirm in official docs, or could not browse, as "unverified".
+
+1. vPIC VIN decode: the exact URL for the flat-format JSON decode (DecodeVinValues), the JSON envelope shape, and the exact field names for year, make, model, trim, series, body class, engine (cylinders, displacement, model, fuel type, horsepower), drive type, transmission, plant country, vehicle type. How are errors and partial or unknown values reported (ErrorCode, ErrorText, SuggestedVIN, AdditionalErrorText, empty strings vs null)? Does the endpoint accept a model year parameter and a partial VIN with `*`? Give one real documented example VIN and the response fields it returns.
+2. Recalls: NHTSA's official, currently working API for recalls (the api.nhtsa.gov/recalls endpoints): exact URL and query parameters for recalls by make, model and model year, whether any official VIN-based recall lookup API exists (and if not, say so), the JSON envelope and exact field names (campaign number, component, summary, consequence, remedy, report received date, manufacturer, park-it or park-outside flags if present), and how exact the model name must be. Also: does NHTSA publish an official way to list valid model names for a make and year (for example a vPIC GetModelsForMakeYear call) that I can use to normalise the vPIC model into the recalls model?
+3. Limits and terms: documented rate limits, quotas, or fair-use rules for vPIC and the recalls API; whether a key or registration is needed; whether the data may be used in a commercial app (public domain / terms); any required attribution or disclaimer wording; HTTPS availability and stable base URLs.
+4. VIN scanning on iOS: with VisionKit DataScannerViewController, which barcode symbologies matter for real vehicle VIN labels (door jamb sticker, windshield plate, e.g. Code 39, Code 128, Data Matrix, PDF417) and what text recognition limits apply to a 17-character VIN; how to check device support and availability (isSupported / isAvailable) and what happens without camera permission; the Info.plist key and recommended wording for the camera permission; and the standard VIN checksum rule (position 9, excluded letters I, O, Q, transliteration table and weights) so the app can validate a VIN before calling NHTSA. Say whether the simulator can run the scanner.
+5. Privacy and App Store: is a privacy manifest or nutrition-label entry needed for sending a VIN (not tied to a person) to a government API? Any ATS or entitlement requirement?
+6. Risks: the top five ways this feature fails in a real shop (old pre-1981 or non-17-character VINs, non-US vehicles, vPIC returning an error code but partial data, recall model-name mismatches, offline) and your recommended handling for each.
+
+Keep the answer under 900 words, ordered by importance, with URLs.
+```
+
+---
+
+## Prompt 10 — Plan review: M2 slice 1 (vehicle on the report) [FOR VS CODE GEMINI]
+**Model: Carbon** (implementation plan review).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read the approved design @docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md and the implementation plan @docs/superpowers/plans/2026-12-19-m2-vehicle-slice1.md. Also skim @CLAUDE.md, and for the existing code the plan extends: @MechViewKit/Sources/MechViewKit/Models/RunState.swift, @MechViewKit/Sources/MechViewKit/Storage/InspectionStore.swift, @MechViewKit/Sources/MechViewKit/Gemini/HTTPTransport.swift, @MechView/App/AppEnvironment.swift, @MechView/Screens/RunViewModels.swift (ReportViewModel), @MechView/Screens/ReportView.swift, @MechView/Screens/RootView.swift.
+
+Review the PLAN (not code, none exists yet). Findings ordered by severity, each citing the plan task/step:
+1. Missing or wrong tasks: does every design requirement have a task and a test? Ordering or dependency mistakes (a task using a type defined later)? Any type or signature inconsistency between tasks?
+2. Correctness of the NHTSA handling: trust rule (VIN check valid AND ErrorCode exactly "0"), HTTP 400 + empty results meaning "no match", model-name matching design (de-duplicate, exact, alphanumeric, unique prefix), percent-encoding, the separate 15 s transport. Anything that could still show a false "0 recalls" or a confident wrong vehicle?
+3. Swift 6 / SwiftUI issues in the proposed view model and sheet design (main-actor isolation, double-tap protection, cancellation when the sheet closes, saving the VIN before the network call, atomic updates of RunState.scope.vehicleId through InspectionStore.update).
+4. Privacy and security: any path by which the VIN could reach Gemini, logs, or call logs; ATS or Info.plist needs; the test that proves it.
+5. Backward compatibility: adding RunFile.vehicle (switches over RunFile elsewhere?), runs without vehicle.json, schema versions.
+6. Test gaps: edge cases the plan's tests miss (VIN input hygiene, offline mid-lookup, sheet dismissed mid-request, retry semantics).
+7. Anything that would make this slice hard to extend to the next M2 items (camera VIN scan, vehicle history, PDF) or that over-builds beyond the slice.
+
+Mark any claim about Apple or NHTSA behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or later-milestone features as tasks. Keep the answer under 800 words.
+```
