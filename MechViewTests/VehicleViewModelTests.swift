@@ -135,6 +135,70 @@ private struct VehicleRig {
     }
 }
 
+/// Switches for `ControlledStore`: failing writes, and parking one `vehicle.json` read AFTER it has
+/// read the disk (so the data it returns is stale by the time it is released).
+private actor StoreControls {
+    private(set) var failWrites = false
+    private var parkNextVehicleRead = false
+    private var parked: CheckedContinuation<Void, Never>?
+    private(set) var isParked = false
+
+    func setFailWrites(_ fail: Bool) { failWrites = fail }
+    func armParkedVehicleRead() { parkNextVehicleRead = true }
+
+    func parkIfArmed() async {
+        guard parkNextVehicleRead else { return }
+        parkNextVehicleRead = false
+        isParked = true
+        await withCheckedContinuation { parked = $0 }
+    }
+
+    /// Bounded (about two seconds).
+    func waitUntilParked() async {
+        for _ in 0..<400 where !isParked { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    func releaseRead() {
+        isParked = false
+        parked?.resume()
+        parked = nil
+    }
+}
+
+private struct WriteFailed: Error {}
+
+/// A real store behind `StoreControls`.
+private struct ControlledStore: InspectionStore {
+    let base: FileInspectionStore
+    let controls = StoreControls()
+
+    func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
+        try await base.createRun(copying: source, durationSeconds: durationSeconds)
+    }
+    func state(for run: UUID) async throws -> RunState { try await base.state(for: run) }
+    func save(_ state: RunState) async throws { try await base.save(state) }
+    func update(_ run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        try await base.update(run, change)
+    }
+    func write(_ data: Data, _ file: RunFile, run: UUID) async throws {
+        if await controls.failWrites { throw WriteFailed() }
+        try await base.write(data, file, run: run)
+    }
+    func read(_ file: RunFile, run: UUID) async throws -> Data? {
+        let data = try await base.read(file, run: run)
+        if file == .vehicle { await controls.parkIfArmed() }
+        return data
+    }
+    nonisolated func url(for file: RunFile, run: UUID) -> URL { base.url(for: file, run: run) }
+    func listRuns() async throws -> [RunState] { try await base.listRuns() }
+    func removeDerivedFiles(revision: Int, run: UUID) async throws {
+        try await base.removeDerivedFiles(revision: revision, run: run)
+    }
+    func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int {
+        try await base.beginRevision(for: run, config: config)
+    }
+}
+
 /// Lets the main actor run until `condition` holds (at most about two seconds).
 @MainActor
 private func waitUntil(_ condition: @MainActor () -> Bool) async {
@@ -143,8 +207,119 @@ private func waitUntil(_ condition: @MainActor () -> Bool) async {
 
 // MARK: - Tests
 
-@MainActor
+/// Every test here parks fakes at gates; the limit makes a regressed guard fail instead of hanging the run.
+@MainActor @Suite(.timeLimit(.minutes(1)))
 struct VehicleViewModelTests {
+    // MARK: Fix round 1
+
+    @Test func retryAfterSaveFailureNeverSendsAnUnoverriddenBadVIN() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let store = ControlledStore(base: rig.store)
+        let provider = FakeVehicleProvider(decode: [.success(vehicle(vin: badChecksumVIN, trusted: false, codes: ["1"]))])
+        let model = VehicleViewModel(runID: run, store: store, provider: provider)
+        model.vinText = badChecksumVIN
+
+        // Without the override: the save fails, the retry saves it but sends nothing.
+        await store.controls.setFailWrites(true)
+        await model.lookUp()
+        guard case .failed = model.phase else {
+            Issue.record("expected .failed, got \(model.phase)")
+            return
+        }
+        #expect(model.canRetry)
+        await store.controls.setFailWrites(false)
+        await model.retry()
+        #expect(await provider.decodeCalls.isEmpty)
+        #expect(model.phase == .idle)
+        #expect(try await rig.savedRecord(run)?.enteredVIN == badChecksumVIN)
+
+        // With the override: the retry does send it.
+        await store.controls.setFailWrites(true)
+        await model.lookUp(overrideCheck: true)
+        #expect(model.canRetry)
+        await store.controls.setFailWrites(false)
+        await model.retry()
+        #expect(await provider.decodeCalls == [badChecksumVIN])
+        #expect(model.phase == .ready)
+    }
+
+    @Test func failedVINSaveKeepsThePreviousRecord() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let previous = VehicleRecord(
+            enteredVIN: validVIN, vehicle: vehicle(), recalls: lookup(.checked), updatedAt: Date(timeIntervalSince1970: 0))
+        try await rig.save(previous, run: run)
+        let store = ControlledStore(base: rig.store)
+        let provider = FakeVehicleProvider()
+        let model = VehicleViewModel(runID: run, store: store, provider: provider)
+        await model.load()
+
+        model.vinText = otherValidVIN
+        await store.controls.setFailWrites(true)
+        await model.lookUp()
+
+        guard case .failed = model.phase else {
+            Issue.record("expected .failed, got \(model.phase)")
+            return
+        }
+        #expect(model.record == previous)
+        #expect(try await rig.savedRecord(run) == previous)
+        #expect(await provider.decodeCalls.isEmpty)
+        #expect(model.savedVIN == validVIN)
+        #expect(model.retryTargetsTypedVIN)  // the retry is for the VIN that failed to save, still typed
+    }
+
+    @Test func retryTargetFollowsTheTypedVIN() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let model = VehicleViewModel(
+            runID: run, store: rig.store,
+            provider: FakeVehicleProvider(decode: [.failure(VehicleLookupError.offline)]))
+        #expect(!model.retryTargetsTypedVIN)  // nothing to retry
+        model.vinText = validVIN
+        await model.lookUp()
+        #expect(model.canRetry)
+        #expect(model.savedVIN == validVIN)
+        #expect(model.retryTargetsTypedVIN)
+
+        model.vinText = otherValidVIN
+        #expect(!model.retryTargetsTypedVIN)
+        #expect(model.savedVIN == validVIN)
+        model.vinText = validVIN.lowercased()
+        #expect(model.retryTargetsTypedVIN)
+    }
+
+    @Test func staleLoadNeverOverwritesANewerLookUp() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        try await rig.save(
+            VehicleRecord(enteredVIN: validVIN, vehicle: vehicle(), recalls: lookup(.checked), updatedAt: Date()), run: run)
+        let store = ControlledStore(base: rig.store)
+        let model = VehicleViewModel(
+            runID: run, store: store,
+            provider: FakeVehicleProvider(decode: [.success(vehicle(vin: otherValidVIN))]))
+
+        // The read has fetched the old file and is parked; a whole look-up runs meanwhile.
+        await store.controls.armParkedVehicleRead()
+        let loading = Task { await model.load() }
+        await store.controls.waitUntilParked()
+        model.vinText = otherValidVIN
+        await model.lookUp()
+        #expect(model.record?.vehicle?.vin == otherValidVIN)
+
+        await store.controls.releaseRead()
+        await loading.value
+        #expect(model.record?.vehicle?.vin == otherValidVIN)
+        #expect(model.vinText == otherValidVIN)
+        #expect(model.phase == .ready)
+    }
+
+    // MARK: Saving first
     // MARK: Saving first
 
     @Test func savesTheVINBeforeAnyNetworkCall() async throws {
@@ -451,6 +626,7 @@ struct VehicleViewModelTests {
         model.vinText = validVIN
 
         // Two taps in the same main-actor turn: the second sees `.checking` and does nothing.
+        // (The suite's time limit turns a regressed guard, where the second tap parks too, into a failure.)
         let first = Task { await model.lookUp() }
         let second = Task { await model.lookUp() }
         await second.value

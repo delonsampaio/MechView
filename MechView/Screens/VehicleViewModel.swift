@@ -40,6 +40,15 @@ final class VehicleViewModel {
     @ObservationIgnored private var work: Task<Void, Never>?
     /// The catalog model name the user picked, reused when the recalls are retried.
     @ObservationIgnored private var pickedModel: String?
+    /// The VIN the last look-up tried to save (or the loaded one): what `retry()` works on. Observed,
+    /// because `retryTargetsTypedVIN` depends on it.
+    private var attemptedVIN: String?
+    /// The last look-up was allowed past a failing VIN check. `retry()` never sends a VIN that fails
+    /// the check without it.
+    @ObservationIgnored private var attemptOverrode = false
+    /// Bumped by `load()` and by every action that starts work, so a slow `load()` read that
+    /// finishes after a newer action never overwrites that action's result.
+    @ObservationIgnored private var generation = 0
 
     init(
         runID: UUID, store: any InspectionStore, provider: any VehicleDataProvider,
@@ -128,28 +137,49 @@ final class VehicleViewModel {
         return raw
     }
 
-    /// The decode failed, or the recalls were not checked.
+    /// The VIN in `vehicle.json` (as far as this model knows), `nil` when none is saved.
+    var savedVIN: String? { record?.enteredVIN }
+
+    /// The VIN `retry()` would work on: the last one a look-up tried, else the saved one.
+    private var retryVIN: String? { attemptedVIN ?? record?.enteredVIN }
+
+    /// `retry()` is for the VIN in the field. When false (the field was edited since), the sheet should
+    /// hide or relabel Retry, since it would retry the earlier VIN.
+    var retryTargetsTypedVIN: Bool {
+        guard let retryVIN else { return false }
+        return retryVIN == normalisedVIN
+    }
+
+    /// The decode (or saving the VIN) failed, or the recalls were not checked.
     var canRetry: Bool {
-        guard phase != .checking, let record else { return false }
-        if case .failed = phase { return true }
-        if record.vehicle != nil, case .notChecked? = record.recalls?.status { return true }
+        guard phase != .checking else { return false }
+        if case .failed = phase { return retryVIN != nil }
+        if record?.vehicle != nil, case .notChecked? = record?.recalls?.status { return true }
         return false
     }
 
     // MARK: Actions
 
     /// Reads `vehicle.json`. A run without one (every run made before vehicles existed) opens idle.
+    /// Any action that starts work (or a newer `load()`) makes an older `load()` drop its read.
     func load() async {
         guard phase != .checking else { return }
+        generation += 1
+        let mine = generation
         let data = try? await store.read(.vehicle, run: runID)
-        guard phase != .checking else { return }  // a look-up started while reading
+        // A look-up started (and maybe finished) while reading: its result is newer than this read.
+        guard mine == generation, phase != .checking else { return }
         guard let data, let saved = try? JSONDecoder().decode(VehicleRecord.self, from: data) else {
             record = nil
+            attemptedVIN = nil
+            attemptOverrode = false
             phase = .idle
             return
         }
         record = saved
         normalisedVIN = VIN(saved.enteredVIN).value
+        attemptedVIN = normalisedVIN
+        attemptOverrode = false
         phase = saved.vehicle != nil ? .ready : .idle
     }
 
@@ -158,30 +188,34 @@ final class VehicleViewModel {
     func lookUp(overrideCheck: Bool = false) async {
         guard phase != .checking, !normalisedVIN.isEmpty else { return }
         phase = .checking
+        generation += 1
         let vin = VIN(normalisedVIN)
+        attemptedVIN = vin.value
+        attemptOverrode = overrideCheck
         await perform { model in
             guard await model.saveVIN(vin) else { return }
-            guard vin.check == .valid || overrideCheck else {
-                model.settle()
-                return
-            }
             model.pickedModel = nil
-            await model.decodeThenRecalls(vin)
+            await model.decodeIfAllowed(vin, overrode: overrideCheck)
         }
     }
 
-    /// The single retry: decodes again when there is no decode (or the last decode failed), otherwise
-    /// fetches only the recalls again.
+    /// The single retry, for `attemptedVIN` (see `retryTargetsTypedVIN`). Decodes again (after saving
+    /// the VIN again) when there is no decode or the last attempt failed, otherwise fetches only the
+    /// recalls again. Like `lookUp`, it never sends a VIN that fails the check unless the last look-up
+    /// used the override.
     func retry() async {
-        guard phase != .checking, let record else { return }
-        let decodeFailed = if case .failed = phase { true } else { false }
+        guard phase != .checking, let target = retryVIN else { return }
+        let lastAttemptFailed = if case .failed = phase { true } else { false }
+        let needsDecode = lastAttemptFailed || record?.vehicle == nil
         phase = .checking
-        if record.vehicle == nil || decodeFailed {
-            let vin = VIN(record.enteredVIN)
+        generation += 1
+        if needsDecode {
+            let vin = VIN(target)
+            let overrode = attemptOverrode
             await perform { model in
                 // Saved again first: the earlier save may be the thing that failed.
                 guard await model.saveVIN(vin) else { return }
-                await model.decodeThenRecalls(vin)
+                await model.decodeIfAllowed(vin, overrode: overrode)
             }
         } else {
             let model = pickedModel
@@ -193,6 +227,7 @@ final class VehicleViewModel {
     func pickModel(_ model: String) async {
         guard phase != .checking, record?.vehicle != nil else { return }
         phase = .checking
+        generation += 1
         pickedModel = model
         await perform { vm in await vm.fetchRecalls(modelOverride: model) }
     }
@@ -229,6 +264,8 @@ final class VehicleViewModel {
 
     /// Writes the VIN to `vehicle.json` and `scope.vehicleId`. A different VIN starts a fresh record
     /// (the old decode and recalls go); the same VIN keeps them until new results replace them.
+    /// The record on screen changes only once `vehicle.json` was written, so a failed write leaves
+    /// the previous record on screen, matching the disk.
     private func saveVIN(_ vin: VIN) async -> Bool {
         var updated: VehicleRecord
         if let record, VIN(record.enteredVIN).value == vin.value {
@@ -238,9 +275,9 @@ final class VehicleViewModel {
         } else {
             updated = VehicleRecord(enteredVIN: vin.value, vehicle: nil, recalls: nil, updatedAt: now())
         }
-        record = updated
         do {
             try await write(updated)
+            record = updated
             let value = vin.value
             try await store.update(runID) { state in
                 var scope = state.scope ?? InspectionScope()
@@ -252,6 +289,15 @@ final class VehicleViewModel {
             phase = .failed("The VIN couldn't be saved. Check the free space and try again.")
             return false
         }
+    }
+
+    /// The one gate in front of the network for a VIN: it must pass the check, or come with the override.
+    private func decodeIfAllowed(_ vin: VIN, overrode: Bool) async {
+        guard vin.check == .valid || overrode else {
+            settle()
+            return
+        }
+        await decodeThenRecalls(vin)
     }
 
     private func decodeThenRecalls(_ vin: VIN) async {
