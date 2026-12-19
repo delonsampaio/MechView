@@ -418,11 +418,13 @@ final class RunViewModel {
         // The store is written before an update is published, so an update buffered while the stored
         // state was being read can be OLDER than what was read. Applying it would move the screen
         // back (and, if it was the last one, leave it there). Skip those; once an update is not
-        // behind, the rest arrive in publish order and are all applied.
+        // behind, the rest arrive in publish order and are all applied. A `.failed` update of the
+        // current revision is never "behind": it is the run's last word, and a resumed run can fail at
+        // an earlier stage than the one stored (the expired upload is redone and the network is down).
         isCatchingUp = true
         for await update in stream where update.id == runID {
             if isCatchingUp {
-                if let state, update.isBehind(state) { continue }
+                if let state, update.isBehind(state), !update.isTerminalFailure(of: state) { continue }
                 isCatchingUp = false
             }
             await apply(update)
@@ -520,6 +522,12 @@ extension RunState {
             return (revision, failedStage.map { rank($0) * 2 + 1 } ?? Int.max)
         }
         return (revision, rank(stage) * 2)
+    }
+
+    /// `self` is a `.failed` update of the same revision as `other`: the end of that revision's work,
+    /// whichever stage it failed at, so never stale relative to it.
+    fileprivate func isTerminalFailure(of other: RunState) -> Bool {
+        stage == .failed && revision == other.revision
     }
 
     /// `self` is strictly older than `other`.

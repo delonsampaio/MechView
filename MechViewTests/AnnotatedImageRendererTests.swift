@@ -307,9 +307,15 @@ struct AnnotatedImageRendererTests {
         }
     }
 
+    private static var samplePath: String? {
+        let value = ProcessInfo.processInfo.environment["MECHVIEW_RENDER_SAMPLE_PATH"]
+        return (value?.isEmpty == false) ? value : nil
+    }
+
     /// Writes one rendered frame for a human to look at; runs only when the path variable is set.
-    @Test func writesSampleWhenRequested() async throws {
-        guard let path = ProcessInfo.processInfo.environment["MECHVIEW_RENDER_SAMPLE_PATH"], !path.isEmpty else { return }
+    @Test(.enabled(if: Self.samplePath != nil, "set MECHVIEW_RENDER_SAMPLE_PATH to write a sample frame"))
+    func writesSampleWhenRequested() async throws {
+        let path = try #require(Self.samplePath)
         // Optional: MECHVIEW_RENDER_SAMPLE_LEVEL (0-255 frame brightness) and MECHVIEW_RENDER_SAMPLE_SEVERITY.
         let environment = ProcessInfo.processInfo.environment
         let level = environment["MECHVIEW_RENDER_SAMPLE_LEVEL"].flatMap { Int($0) } ?? Self.grey

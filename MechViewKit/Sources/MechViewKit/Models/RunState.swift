@@ -39,6 +39,12 @@ public struct RunState: Codable, Sendable, Equatable {
     /// Summary fields for the Home list.
     public var findingCount: Int?
     public var worstSeverity: Severity?
+    /// Enterprise scoping (SPEC section 15). Nil means local, single device. Not populated in M1.
+    public var scope: InspectionScope?
+    /// Business lifecycle, independent of `stage` (which is the pipeline only). Nil means draft. Not stamped or read in M1.
+    public var status: InspectionStatus?
+    /// Audit timestamp for the lifecycle layer. Not stamped in M1.
+    public var updatedAt: Date?
 
     public init(
         schemaVersion: Int = 1,
@@ -52,7 +58,10 @@ public struct RunState: Codable, Sendable, Equatable {
         failedStage: RunStage? = nil,
         failureMessage: String? = nil,
         findingCount: Int? = nil,
-        worstSeverity: Severity? = nil
+        worstSeverity: Severity? = nil,
+        scope: InspectionScope? = nil,
+        status: InspectionStatus? = nil,
+        updatedAt: Date? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -66,6 +75,9 @@ public struct RunState: Codable, Sendable, Equatable {
         self.failureMessage = failureMessage
         self.findingCount = findingCount
         self.worstSeverity = worstSeverity
+        self.scope = scope
+        self.status = status
+        self.updatedAt = updatedAt
     }
 }
 

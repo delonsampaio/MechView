@@ -74,21 +74,19 @@ private actor FakePipeline: PipelineControlling {
 /// `start` blocks until released, so a test can look at the screen while a retry is under way.
 private actor GatedPipeline: PipelineControlling {
     private var startCalled = false
-    private var callWaiters: [CheckedContinuation<Void, Never>] = []
     private var release: CheckedContinuation<Void, Never>?
     private var released = false
 
     func start(run: UUID, config: GeminiRunConfig) async {
         startCalled = true
-        for waiter in callWaiters { waiter.resume() }
-        callWaiters = []
         if released { return }
         await withCheckedContinuation { release = $0 }
     }
 
+    /// Bounded like `waitUntil` (about two seconds): a start that never comes fails the test's own
+    /// expectations instead of hanging the run.
     func waitUntilStartCalled() async {
-        if startCalled { return }
-        await withCheckedContinuation { callWaiters.append($0) }
+        for _ in 0..<400 where !startCalled { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     func releaseStart() {
@@ -111,21 +109,19 @@ private actor GatedPipeline: PipelineControlling {
 private actor LivePipeline: PipelineControlling {
     private var live: [AsyncStream<RunState>.Continuation] = []
     private var startCalled = false
-    private var callWaiters: [CheckedContinuation<Void, Never>] = []
     private var release: CheckedContinuation<Void, Never>?
     private var released = false
 
     func start(run: UUID, config: GeminiRunConfig) async {
         startCalled = true
-        for waiter in callWaiters { waiter.resume() }
-        callWaiters = []
         if released { return }
         await withCheckedContinuation { release = $0 }
     }
 
+    /// Bounded like `waitUntil` (about two seconds): a start that never comes fails the test's own
+    /// expectations instead of hanging the run.
     func waitUntilStartCalled() async {
-        if startCalled { return }
-        await withCheckedContinuation { callWaiters.append($0) }
+        for _ in 0..<400 where !startCalled { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     func releaseStart() {
@@ -1053,6 +1049,76 @@ struct ViewModelTests {
         #expect(idle.values.contains(true), "awake while the run was active")
         #expect(model.stage == .failed)
         #expect(!idle.current, "a failed run lets the screen sleep")
+    }
+
+    // MARK: Catch-up and terminal failures (Task 17 B1)
+
+    /// An orphaned run stored at `.uploaded` resumes, the expired file has to be uploaded again, and that
+    /// fails offline: the failure names an EARLIER stage (`.uploading`) than the stored one. It is the
+    /// run's last word and must not be dropped as "behind", or the spinner and idle timer never stop.
+    @Test func resumeThatFailsAtAnEarlierStageEndsFailedAndReleasesTheIdleTimer() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .uploaded; $0.revision = 1 }
+        let pipeline = LivePipeline()
+        let idle = FakeIdleTimer()
+        let model = runModel(rig, run: state.id, pipeline: pipeline, idle: idle)
+        model.screenAppeared()
+        let observing = Task { await model.observe() }
+        await pipeline.waitUntilStartCalled()  // the orphan was resumed
+        await waitUntil { model.state != nil }
+        #expect(idle.current, "awake while the resumed run is active")
+
+        var failed = state
+        failed.stage = .failed
+        failed.failedStage = .uploading
+        failed.failureMessage = "The Internet connection appears to be offline."
+        await pipeline.send(failed)
+        await waitUntil { model.stage == .failed }
+
+        #expect(model.stage == .failed)
+        #expect(model.headerState == .failed)
+        #expect(model.failureMessage == "The Internet connection appears to be offline.")
+        #expect(!model.isActive)
+        #expect(!idle.current, "the screen may sleep again")
+        await pipeline.releaseStart()
+        observing.cancel()
+    }
+
+    /// Same case through a stream that already holds the failure when the screen opens.
+    @Test func bufferedFailureAtAnEarlierStageIsNotDroppedAsBehind() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .pass1Done; $0.revision = 1 }
+        var failed = state
+        failed.stage = .failed
+        failed.failedStage = .compressed
+        failed.failureMessage = "The original video is missing."
+        let idle = FakeIdleTimer()
+        let model = runModel(rig, run: state.id, pipeline: FakePipeline(batches: [[failed]]), idle: idle)
+        model.screenAppeared()
+
+        await model.observe()
+
+        #expect(model.stage == .failed)
+        #expect(!idle.current)
+    }
+
+    /// The exemption is for the same revision only: a failure from an older revision is still stale.
+    @Test func failureFromAnOlderRevisionIsStillDropped() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .uploaded; $0.revision = 2 }
+        var oldFailure = state
+        oldFailure.stage = .failed
+        oldFailure.revision = 1
+        oldFailure.failedStage = .pass1Done
+        let model = runModel(rig, run: state.id, pipeline: FakePipeline(batches: [[oldFailure]]))
+
+        await model.observe()
+
+        #expect(model.stage == .uploaded)
+        #expect(model.state?.revision == 2)
     }
 
     // MARK: Home list

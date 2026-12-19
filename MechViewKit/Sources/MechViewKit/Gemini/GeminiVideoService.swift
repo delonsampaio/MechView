@@ -476,6 +476,9 @@ extension GeminiVideoService {
         if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
             throw CancellationError()
         }
-        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        // A `GeminiError` is key-free by construction. Any other error (a URL error carrying a request
+        // URL, say) is redacted before it is written to `pass2/<id>.json` or shown.
+        if let known = error as? GeminiError, let text = known.errorDescription { return text }
+        return Redactor.redact(text: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
 }

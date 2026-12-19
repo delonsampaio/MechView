@@ -59,7 +59,7 @@ struct TextRedactor: Sendable {
 /// does not stop the app from starting: `keyProblem` carries the message the Home screen shows.
 @MainActor
 final class AppEnvironment {
-    let store: FileInspectionStore
+    let store: any InspectionStore
     let pipeline: any PipelineControlling
     let configProvider: any RunConfigProviding
     /// Where the Prompt Playground keeps its settings. On a real launch it is also `configProvider`.
@@ -120,7 +120,7 @@ final class AppEnvironment {
     #if DEBUG
     /// Wires pre-built parts together (UI-test fixtures).
     init(
-        store: FileInspectionStore,
+        store: any InspectionStore,
         pipeline: any PipelineControlling,
         configProvider: any RunConfigProviding,
         playgroundConfig: PlaygroundConfigStore,

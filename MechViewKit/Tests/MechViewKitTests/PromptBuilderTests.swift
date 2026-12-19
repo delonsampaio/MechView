@@ -239,6 +239,20 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
         #expect(text.contains("use the MORE severe of the two"))
     }
 
+    /// Task 17 B2: a spoken measurement in the green range ("front tread is 8/32") is reported without
+    /// the words "good" or "fine"; the closing paragraph must not contradict the threshold rules.
+    @Test func greenFindingsRuleCoversSpokenGreenMeasurementsAndCosmeticItems() throws {
+        let text = DefaultSystemInstruction.text
+        for phrase in [
+            "Include green findings only when the mechanic explicitly says an item is good or fine, speaks a measurement for brake pads, tire tread or resting (engine-off) battery voltage that lands in the green range, or narrates a cosmetic item (the exception above).",
+            "If the video contains no inspection findings, return `{\"findings\": []}`.",
+        ] {
+            #expect(text.contains(phrase), "missing: \(phrase)")
+        }
+        #expect(!text.contains("only when the mechanic explicitly mentions the item as good or fine"))
+        #expect(text.hasSuffix("return `{\"findings\": []}`."))
+    }
+
     @Test func specSection8QuotesTheDefaultInstructionVerbatim() throws {
         // Tests/MechViewKitTests/<file> -> repo root is four levels up.
         let root = URL(fileURLWithPath: #filePath)
