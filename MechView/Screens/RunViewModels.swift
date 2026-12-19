@@ -283,6 +283,7 @@ final class RunViewModel {
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let configProvider: any RunConfigProviding
     @ObservationIgnored private let idleTimer: any IdleTimerControlling
+    @ObservationIgnored private let redactor: TextRedactor
     /// A resume started by `observe()` for a run nothing is driving (the app was killed mid-run).
     @ObservationIgnored private(set) var resumeTask: Task<Void, Never>?
 
@@ -291,13 +292,15 @@ final class RunViewModel {
         store: any InspectionStore,
         pipeline: any PipelineControlling,
         configProvider: any RunConfigProviding,
-        idleTimer: any IdleTimerControlling
+        idleTimer: any IdleTimerControlling,
+        redactor: TextRedactor = TextRedactor()
     ) {
         self.runID = runID
         self.store = store
         self.pipeline = pipeline
         self.configProvider = configProvider
         self.idleTimer = idleTimer
+        self.redactor = redactor
     }
 
     // MARK: Derived state
@@ -350,7 +353,7 @@ final class RunViewModel {
     /// The readable failure, while the run is failed and no retry is under way.
     var failureMessage: String? {
         guard stage == .failed, !isRetrying else { return nil }
-        let message = state?.failureMessage ?? ""
+        let message = redactor(state?.failureMessage ?? "")
         return message.isEmpty ? "Something went wrong. Try again." : message
     }
 
@@ -466,9 +469,23 @@ final class RunViewModel {
     private func resumeIfNothingIsDriving() {
         guard isActive else { return }
         let pipeline = pipeline
+        let store = store
         let runID = runID
-        let config = configProvider.runConfig()
-        resumeTask = Task { await pipeline.start(run: runID, config: config) }
+        let revision = state?.revision ?? 0
+        let liveConfig = configProvider.runConfig()
+        // A run that was started with some settings resumes with those, not with whatever the
+        // Playground holds now. The live config is the fallback (no revision yet, or no saved file).
+        resumeTask = Task {
+            let config = await Self.savedConfig(in: store, run: runID, revision: revision) ?? liveConfig
+            await pipeline.start(run: runID, config: config)
+        }
+    }
+
+    private static func savedConfig(in store: any InspectionStore, run: UUID, revision: Int) async -> GeminiRunConfig? {
+        guard revision >= 1,
+              let data = try? await store.read(.config(revision), run: run),
+              let config = try? JSONDecoder().decode(GeminiRunConfig.self, from: data) else { return nil }
+        return config
     }
 
     private func updateIdleTimer() {
@@ -558,11 +575,16 @@ final class ReportViewModel {
 
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
+    @ObservationIgnored private let redactor: TextRedactor
 
-    init(runID: UUID, store: any InspectionStore, pipeline: any PipelineControlling) {
+    init(
+        runID: UUID, store: any InspectionStore, pipeline: any PipelineControlling,
+        redactor: TextRedactor = TextRedactor()
+    ) {
         self.runID = runID
         self.store = store
         self.pipeline = pipeline
+        self.redactor = redactor
     }
 
     func load() async {
@@ -577,7 +599,7 @@ final class ReportViewModel {
             phase = .loaded
         } catch {
             let text = (error as? LocalizedError)?.errorDescription
-            phase = .failed(text ?? "The report could not be opened.")
+            phase = .failed(redactor(text ?? "The report could not be opened."))
         }
     }
 

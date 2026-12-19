@@ -7,6 +7,8 @@ struct PlaygroundView: View {
     @State var model: PlaygroundViewModel
     let onDone: () -> Void
 
+    @State private var confirmsReset = false
+
     var body: some View {
         NavigationStack {
             Form {
@@ -22,6 +24,7 @@ struct PlaygroundView: View {
                 requestSection
                 rerunSection
                 if model.lastRevision != nil { resultSection }
+                resetSection
             }
             .accessibilityIdentifier("playground.root")
             .navigationTitle("Prompt Playground")
@@ -35,6 +38,13 @@ struct PlaygroundView: View {
             }
             .task { await model.load() }
             .onDisappear { model.save() }
+            .confirmationDialog("Reset all settings?", isPresented: $confirmsReset, titleVisibility: .visible) {
+                Button("Reset all settings", role: .destructive) { model.resetAllSettings() }
+                    .accessibilityIdentifier("playground.resetAllConfirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The system instruction, model and every request setting go back to their defaults.")
+            }
         }
         .interactiveDismissDisabled(!model.validationErrors.isEmpty)
     }
@@ -47,6 +57,7 @@ struct PlaygroundView: View {
                 .font(.footnote.monospaced())
                 .frame(height: 200)
                 .accessibilityIdentifier("playground.instruction")
+            if let error = model.instructionError { errorText(error) }
             Button("Reset to default") { model.resetInstruction() }
                 .accessibilityIdentifier("playground.resetInstruction")
         } header: {
@@ -105,14 +116,20 @@ struct PlaygroundView: View {
                     .accessibilityIdentifier("playground.fps")
                 Stepper("Frames per second", onIncrement: model.incrementFPS, onDecrement: model.decrementFPS)
                     .labelsHidden()
+                    .accessibilityIdentifier("playground.fpsStepper")
             }
             if let error = model.fpsError { errorText(error) }
 
-            thinkingControl("Pass 1 thinking", selection: $model.pass1Thinking, budget: $model.pass1BudgetText)
-            thinkingControl("Pass 2 thinking", selection: $model.pass2Thinking, budget: $model.pass2BudgetText)
+            thinkingControl(
+                "Pass 1 thinking", selection: $model.pass1Thinking, budget: $model.pass1BudgetText,
+                error: model.pass1BudgetError, id: "playground.pass1Thinking")
+            thinkingControl(
+                "Pass 2 thinking", selection: $model.pass2Thinking, budget: $model.pass2BudgetText,
+                error: model.pass2BudgetError, id: "playground.pass2Thinking")
             if let error = model.thinkingError { errorText(error) }
 
             Toggle("Set temperature", isOn: $model.temperatureEnabled)
+                .accessibilityIdentifier("playground.temperatureToggle")
             if model.temperatureEnabled {
                 TextField("0 to 2", text: $model.temperatureText)
                     .keyboardType(.decimalPad)
@@ -126,32 +143,42 @@ struct PlaygroundView: View {
                 Text("Medium").tag(MediaResolution?.some(.medium))
                 Text("High").tag(MediaResolution?.some(.high))
             }
+            .accessibilityIdentifier("playground.mediaResolution")
 
             Stepper("Pass 2 concurrency: \(model.pass2Concurrency)", value: $model.pass2Concurrency, in: 1...6)
+                .accessibilityIdentifier("playground.concurrency")
         }
     }
 
     @ViewBuilder
     private func thinkingControl(
-        _ title: String, selection: Binding<ThinkingConfig>, budget: Binding<String>
+        _ title: String, selection: Binding<ThinkingConfig>, budget: Binding<String>, error: String?, id: String
     ) -> some View {
         let choices = model.thinkingChoices
         if choices.usesBudget {
             HStack {
                 Text("\(title) (token budget)")
                 Spacer()
+                // A minus sign is typed on the full keyboard (-1 means "dynamic").
                 TextField("Model default", text: budget)
-                    .keyboardType(.numberPad)
+                    .keyboardType(.numbersAndPunctuation)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 120)
+                    .accessibilityIdentifier(id)
             }
+            if let error { errorText(error) }
         } else {
             Picker(title, selection: levelBinding(selection)) {
-                if choices.allowsUnset { Text("Model default").tag(ThinkingLevel?.none) }
+                // "Model default" is always offered when nothing is chosen, so the picker never has an
+                // empty selection; it is a real choice only on models that allow it.
+                if choices.allowsUnset || selection.wrappedValue == .unset {
+                    Text("Model default").tag(ThinkingLevel?.none)
+                }
                 ForEach(choices.levels, id: \.self) { level in
                     Text(level.rawValue).tag(ThinkingLevel?.some(level))
                 }
             }
+            .accessibilityIdentifier(id)
         }
     }
 
@@ -167,6 +194,15 @@ struct PlaygroundView: View {
 
     private func errorText(_ message: String) -> some View {
         Text(message).font(.footnote).foregroundStyle(.red)
+    }
+
+    // MARK: Reset
+
+    private var resetSection: some View {
+        Section {
+            Button("Reset all settings", role: .destructive) { confirmsReset = true }
+                .accessibilityIdentifier("playground.resetAll")
+        }
     }
 
     // MARK: Re-run

@@ -9,6 +9,7 @@ import Testing
 /// or, after `sendAndFinish`, a stream that is already finished.
 private actor FakePipeline: PipelineControlling {
     private(set) var startedRuns: [UUID] = []
+    private(set) var startConfigs: [GeminiRunConfig] = []
     private(set) var rerunRuns: [UUID] = []
     private(set) var subscriptions = 0
     private var batches: [[RunState]]
@@ -29,6 +30,7 @@ private actor FakePipeline: PipelineControlling {
 
     func start(run: UUID, config: GeminiRunConfig) async {
         startedRuns.append(run)
+        startConfigs.append(config)
     }
 
     func rerunPass1(run: UUID, config: GeminiRunConfig) async {
@@ -872,6 +874,82 @@ struct ViewModelTests {
         await model.resumeTask?.value
 
         #expect(await pipeline.startedRuns == [state.id])
+    }
+
+    /// A run being resumed carries the settings it was started with, not the Playground's current ones.
+    @Test func resumeUsesTheRevisionsSavedConfigWhenThereIsOne() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .uploading }
+        let saved = GeminiRunConfig(modelID: "gemini-saved-model", fps: 2.0)
+        let revision = try await rig.store.beginRevision(for: state.id, config: saved)
+        let pipeline = FakePipeline()
+        let model = runModel(rig, run: state.id, pipeline: pipeline)
+
+        await model.observe()
+        await model.resumeTask?.value
+
+        #expect(revision == 1)
+        #expect(await pipeline.startConfigs.map(\.modelID) == ["gemini-saved-model"])
+        #expect(await pipeline.startConfigs.first?.fps == 2.0)
+    }
+
+    @Test func resumeFallsBackToTheLiveConfigWithoutASavedOne() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .saved }  // revision 0: nothing saved yet
+        let pipeline = FakePipeline()
+        let model = runModel(rig, run: state.id, pipeline: pipeline)
+
+        await model.observe()
+        await model.resumeTask?.value
+
+        #expect(await pipeline.startConfigs == [GeminiRunConfig()])
+    }
+
+    // MARK: Redaction
+
+    @Test func theLoadedKeyNeverReachesTheScreenInErrorText() async throws {
+        let key = "plain-looking-secret-0123456789"
+        let redactor = TextRedactor(secrets: [key])
+        let rig = Rig()
+        defer { rig.cleanUp() }
+
+        // Pipeline failure text on the Processing screen.
+        let failed = try await rig.makeRun {
+            $0.stage = .failed
+            $0.failedStage = .uploading
+            $0.failureMessage = "Upload to https://x.test/up?key=\(key) failed: \(key) was rejected."
+        }
+        let runModel = RunViewModel(
+            runID: failed.id, store: rig.store, pipeline: FakePipeline(), configProvider: FixedConfig(),
+            idleTimer: FakeIdleTimer(), redactor: redactor)
+        await runModel.observe()
+        let shown = try #require(runModel.failureMessage)
+        #expect(!shown.contains(key), "\(shown)")
+        #expect(shown.contains("***"))
+
+        // Report load failure.
+        struct KeyLeakingError: LocalizedError {
+            let text: String
+            var errorDescription: String? { text }
+        }
+        let pipeline = FakePipeline()
+        await pipeline.setReport(.failure(KeyLeakingError(text: "Could not read, token \(key).")))
+        let reportModel = ReportViewModel(runID: failed.id, store: rig.store, pipeline: pipeline, redactor: redactor)
+        await reportModel.load()
+        guard case .failed(let message) = reportModel.phase else {
+            Issue.record("expected .failed, got \(reportModel.phase)")
+            return
+        }
+        #expect(!message.contains(key), "\(message)")
+
+        // The environment built from a real-looking key masks it.
+        let environment = AppEnvironment(
+            rootDirectory: rig.folder.appendingPathComponent("Env"),
+            infoDictionary: ["GEMINI_API_KEY": key])
+        #expect(!environment.redactor("failed with \(key)").contains(key))
+        #expect(TextRedactor()("nothing secret") == "nothing secret")
     }
 
     @Test func openingAFinishedRunStartsNothing() async throws {

@@ -76,4 +76,15 @@ struct SupportTests {
         let plain = try #require(URL(string: "https://example.com/a"))
         #expect(Redactor.redact(url: plain) == plain)
     }
+
+    @Test func redactorMasksTheLoadedKeyWhateverItLooksLike() {
+        let key = "not-a-google-shaped-key-9d8c7b6a"
+        let text = "Request to https://x.test failed: token \(key) rejected; again \(key)."
+        let masked = Redactor.redact(text: text, secrets: [key])
+        #expect(!masked.contains(key))
+        #expect(masked == "Request to https://x.test failed: token *** rejected; again ***.")
+        // The pattern rules still apply, and empty secrets do nothing (an empty needle would match everywhere).
+        #expect(Redactor.redact(text: "key=abc", secrets: ["", "  "]) == "key=***")
+        #expect(Redactor.redact(text: "plain text", secrets: [""]) == "plain text")
+    }
 }

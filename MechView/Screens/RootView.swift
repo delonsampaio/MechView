@@ -30,7 +30,8 @@ struct RootView: View {
                     store: environment.store,
                     pipeline: environment.pipeline,
                     client: environment.client,
-                    configStore: environment.playgroundConfig),
+                    configStore: environment.playgroundConfig,
+                    redactor: environment.redactor),
                 onDone: { showsPlayground = false })
         }
     }
@@ -45,11 +46,13 @@ struct RootView: View {
                     store: environment.store,
                     pipeline: environment.pipeline,
                     configProvider: environment.configProvider,
-                    idleTimer: SystemIdleTimer()),
+                    idleTimer: SystemIdleTimer(),
+                    redactor: environment.redactor),
                 onFinished: { showReport($0, replacing: route) },
                 onOpenReport: { showReport($0, replacing: nil) })
         case .report(let id):
-            ReportView(model: ReportViewModel(runID: id, store: environment.store, pipeline: environment.pipeline))
+            ReportView(model: ReportViewModel(
+                runID: id, store: environment.store, pipeline: environment.pipeline, redactor: environment.redactor))
         }
     }
 

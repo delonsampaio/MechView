@@ -16,7 +16,10 @@ protocol PipelineControlling: Sendable {
 extension ReportPipeline: PipelineControlling {}
 
 /// Which `GeminiRunConfig` a new or retried run uses. The Prompt Playground replaces the default.
-protocol RunConfigProviding: Sendable {
+/// Main-actor, like every caller (the view models): the config is read on the main actor and only
+/// the `Sendable` value is handed to the pipeline.
+@MainActor
+protocol RunConfigProviding {
     func runConfig() -> GeminiRunConfig
 }
 
@@ -36,6 +39,20 @@ struct SystemIdleTimer: IdleTimerControlling {
     }
 }
 
+/// Masks the loaded API key (whatever it looks like) and anything shaped like a key in text that is
+/// shown on screen or logged. Holds the key only to find it in text; never prints or stores it.
+struct TextRedactor: Sendable {
+    private let secrets: [String]
+
+    init(secrets: [String] = []) {
+        self.secrets = secrets
+    }
+
+    func callAsFunction(_ text: String) -> String {
+        Redactor.redact(text: text, secrets: secrets)
+    }
+}
+
 // MARK: - Wiring
 
 /// Builds the store, the Gemini client and the pipeline once. A missing or placeholder API key
@@ -51,6 +68,8 @@ final class AppEnvironment {
     let client: (any GeminiClient)?
     /// `nil` when a usable key was found. Never contains the key.
     let keyProblem: String?
+    /// Run it over any pipeline or network error text before showing it.
+    let redactor: TextRedactor
 
     /// `rootDirectory` and `infoDictionary` default to the app's real values; tests pass their own.
     init(
@@ -80,6 +99,7 @@ final class AppEnvironment {
         self.playgroundConfig = playgroundConfig
         self.client = client
         self.keyProblem = problem
+        self.redactor = TextRedactor(secrets: [apiKey])
         self.pipeline = ReportPipeline(
             store: store,
             service: service,
@@ -112,6 +132,7 @@ final class AppEnvironment {
         self.playgroundConfig = playgroundConfig
         self.client = nil
         self.keyProblem = keyProblem
+        self.redactor = TextRedactor()
     }
     #endif
 }

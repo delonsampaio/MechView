@@ -62,6 +62,7 @@ private struct ModelListClient: GeminiClient {
 }
 
 /// A temp store, a private `UserDefaults` suite and a recording pipeline.
+@MainActor
 private struct Rig {
     let folder: URL
     let store: FileInspectionStore
@@ -131,9 +132,14 @@ private func finding() -> Finding {
         #expect(model.thinkingChoices.levels.isEmpty)
         #expect(model.thinkingChoices.usesBudget)
 
+        // An unrecognised model has unknown rules: no level is offered, so none can cause a 400.
         model.modelID = "some-other-model"
-        #expect(model.thinkingChoices.levels == [.minimal, .low, .medium, .high, .xhigh])
+        #expect(model.thinkingChoices.levels.isEmpty)
+        #expect(!model.thinkingChoices.usesBudget)
         #expect(model.thinkingChoices.allowsUnset)
+        #expect(model.pass1Thinking == .unset, "no level survives on an unknown model")
+        #expect(model.currentConfig?.pass1Thinking == .unset)
+        #expect(model.currentConfig?.pass2Thinking == .unset)
 
         // The selection resets to a valid option when the model changes.
         model.modelID = "gemini-4-hydrogen"
@@ -551,6 +557,160 @@ extension PlaygroundTests {
         model.startRerun()
         await model.rerunTask?.value
         #expect(model.rerunError == "Gemini rejected the request.")
+    }
+
+    // MARK: Thinking budget
+
+    @Test func budgetMustBeAWholeNumberInTheModelsRange() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+
+        model.modelID = "gemini-2.5-flash"
+        for bad in ["abc", "12.5", "1e3", "24577", "-2", "-1.0"] {
+            model.pass1BudgetText = bad
+            #expect(model.pass1BudgetError != nil, "\(bad) should be rejected on Flash")
+            #expect(model.pass1BudgetText == bad, "the typed text stays visible beside its error")
+            #expect(model.currentConfig == nil)
+            #expect(!model.validationErrors.isEmpty)
+        }
+        for good in ["", "-1", "0", "1", "24576", " 2048 "] {
+            model.pass1BudgetText = good
+            #expect(model.pass1BudgetError == nil, "\(good) should be accepted on Flash")
+            #expect(model.currentConfig != nil)
+        }
+        model.pass1BudgetText = "2048"
+        #expect(model.currentConfig?.pass1Thinking == .budget(2048))
+        model.pass1BudgetText = ""
+        #expect(model.currentConfig?.pass1Thinking == .unset)
+
+        // Flash-Lite and unrecognised 2.5 models take the same 0 to 24576.
+        model.modelID = "gemini-2.5-flash-lite"
+        for (text, ok) in [("0", true), ("24576", true), ("-1", true), ("24577", false)] {
+            model.pass2BudgetText = text
+            #expect((model.pass2BudgetError == nil) == ok, "flash-lite \(text)")
+        }
+
+        // Pro cannot switch thinking off: -1 or 128 to 32768.
+        model.modelID = "gemini-2.5-pro"
+        for (text, ok) in [("0", false), ("127", false), ("128", true), ("32768", true), ("32769", false), ("-1", true)] {
+            model.pass1BudgetText = text
+            #expect((model.pass1BudgetError == nil) == ok, "pro \(text)")
+        }
+        #expect(ThinkingChoices.budgetRange(modelID: "gemini-2.5-pro") == 128...32768)
+        #expect(ThinkingChoices.budgetRange(modelID: "gemini-2.5-flash") == 0...24576)
+
+        // Budgets only apply to 2.5: another family shows no budget error whatever the text holds.
+        model.modelID = "gemini-4-hydrogen"
+        #expect(model.pass1BudgetError == nil)
+        #expect(model.currentConfig != nil)
+    }
+
+    @Test func savedSettingsThatTheScreenCannotShowAreNormalisedOnLoad() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        // "Default" on Gemini 4 has no picker tag; a level on an unknown model must not be sent.
+        rig.configStore.save(GeminiRunConfig(
+            modelID: "gemini-4-hydrogen", pass1Thinking: .unset, pass2Thinking: .level(.high)))
+        let gemini4 = rig.model()
+        #expect(gemini4.pass1Thinking == .level(.medium))
+        #expect(gemini4.pass2Thinking == .level(.high))
+
+        rig.configStore.save(GeminiRunConfig(
+            modelID: "mystery-model", pass1Thinking: .level(.high), pass2Thinking: .level(.low)))
+        let unknown = rig.model()
+        #expect(unknown.pass1Thinking == .unset)
+        #expect(unknown.pass2Thinking == .unset)
+        #expect(unknown.currentConfig?.pass1Thinking == .unset)
+
+        rig.configStore.save(GeminiRunConfig(modelID: "gemini-2.5-flash", pass1Thinking: .budget(4096)))
+        #expect(rig.model().pass1BudgetText == "4096")
+    }
+
+    // MARK: Instruction and reset
+
+    @Test func emptySystemInstructionIsAnErrorAndIsNeverSavedOrRun() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        _ = try await rig.seedRun()
+        let model = rig.model()
+        await model.load()
+        model.systemInstruction = "Be brief."
+        #expect(rig.configStore.runConfig().systemInstruction == "Be brief.")
+
+        for empty in ["", "   ", "\n\t \n"] {
+            model.systemInstruction = empty
+            #expect(model.instructionError != nil, "\(empty.debugDescription) should be rejected")
+            #expect(model.currentConfig == nil)
+            #expect(!model.canRerun)
+            #expect(rig.configStore.runConfig().systemInstruction == "Be brief.", "the last valid config stays saved")
+        }
+        model.startRerun()
+        #expect(!model.isRerunning)
+        #expect(await rig.pipeline.reruns.isEmpty)
+
+        model.systemInstruction = "Be brief again."
+        #expect(model.instructionError == nil)
+        #expect(model.canRerun)
+    }
+
+    @Test func resetAllSettingsRestoresDefaultsAndForgetsTheSavedConfig() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        rig.configStore.save(GeminiRunConfig(
+            modelID: "gemini-2.5-pro", fps: 3, pass1Thinking: .budget(256), pass2Thinking: .unset,
+            temperature: 0.4, mediaResolution: .high, pass2Concurrency: 5, systemInstruction: "Custom"))
+        let model = rig.model()
+        #expect(model.modelID == "gemini-2.5-pro")
+        #expect(model.pass1BudgetText == "256")
+
+        model.resetAllSettings()
+
+        let defaults = GeminiRunConfig()
+        #expect(model.modelID == defaults.modelID)
+        #expect(model.systemInstruction == defaults.systemInstruction)
+        #expect(model.fpsText == "1.0")
+        #expect(model.pass1Thinking == defaults.pass1Thinking)
+        #expect(model.pass2Thinking == defaults.pass2Thinking)
+        #expect(model.pass1BudgetText.isEmpty && model.pass2BudgetText.isEmpty)
+        #expect(!model.temperatureEnabled)
+        #expect(model.mediaResolution == nil)
+        #expect(model.pass2Concurrency == defaults.pass2Concurrency)
+        #expect(model.currentConfig == defaults)
+        #expect(model.validationErrors.isEmpty)
+        #expect(rig.defaults.data(forKey: PlaygroundConfigStore.key) == nil, "nothing half-applied was saved")
+        #expect(rig.configStore.runConfig() == defaults)
+
+        // Editing after a reset saves again.
+        model.fpsText = "2"
+        #expect(rig.configStore.runConfig().fps == 2)
+    }
+
+    @Test func playgroundErrorsPassThroughTheKeyRedactor() async throws {
+        let key = "plain-looking-secret-0123456789"
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        try await rig.store.update(run.id) { $0.stage = .rendered }
+        struct Leaky: GeminiClient {
+            let key: String
+            func uploadFile(at: URL, mimeType: String, displayName: String) async throws -> GeminiFile {
+                throw GeminiError.malformedResponse
+            }
+            func file(named: String) async throws -> GeminiFile { throw GeminiError.malformedResponse }
+            func generate(model: String, body: Data) async throws -> GeminiResponse { throw GeminiError.malformedResponse }
+            func listModels() async throws -> [String] { throw LeakError(text: "denied for \(key)") }
+        }
+        struct LeakError: LocalizedError {
+            let text: String
+            var errorDescription: String? { text }
+        }
+        let model = PlaygroundViewModel(
+            store: rig.store, pipeline: rig.pipeline, client: Leaky(key: key), configStore: rig.configStore,
+            redactor: TextRedactor(secrets: [key]))
+        await model.listModels()
+        let shown = try #require(model.modelListError)
+        #expect(!shown.contains(key), "\(shown)")
     }
 
     // MARK: Races

@@ -310,9 +310,13 @@ struct AnnotatedImageRendererTests {
     /// Writes one rendered frame for a human to look at; runs only when the path variable is set.
     @Test func writesSampleWhenRequested() async throws {
         guard let path = ProcessInfo.processInfo.environment["MECHVIEW_RENDER_SAMPLE_PATH"], !path.isEmpty else { return }
+        // Optional: MECHVIEW_RENDER_SAMPLE_LEVEL (0-255 frame brightness) and MECHVIEW_RENDER_SAMPLE_SEVERITY.
+        let environment = ProcessInfo.processInfo.environment
+        let level = environment["MECHVIEW_RENDER_SAMPLE_LEVEL"].flatMap { Int($0) } ?? Self.grey
+        let severity = environment["MECHVIEW_RENDER_SAMPLE_SEVERITY"].flatMap { Severity(rawValue: $0) } ?? .red
         let output = try await AnnotatedImageRenderer().annotate(
-            frameJPEG: Self.greyFrame(width: 1080, height: 1920),
-            box: try Self.box(417, 278, 552, 722), severity: .red)
+            frameJPEG: Self.greyFrame(width: 1080, height: 1920, level: level),
+            box: try Self.box(417, 278, 552, 722), severity: severity)
         try output.write(to: URL(fileURLWithPath: path))
     }
 }

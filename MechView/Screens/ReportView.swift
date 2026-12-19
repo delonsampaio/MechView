@@ -102,6 +102,7 @@ private struct FindingCardView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 4)
                 }
+                .accessibilityIdentifier("report.transcript")
             }
             .padding(14)
         }

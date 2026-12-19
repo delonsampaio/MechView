@@ -31,6 +31,16 @@ public enum Redactor {
         return result
     }
 
+    /// `redact(text:)`, plus every occurrence of the given secrets themselves (the loaded API key),
+    /// whatever shape they have. Empty and whitespace-only secrets are ignored.
+    public static func redact(text: String, secrets: [String]) -> String {
+        var result = text
+        for secret in secrets.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !secret.isEmpty {
+            result = result.replacingOccurrences(of: secret, with: mask)
+        }
+        return redact(text: result)
+    }
+
     private static let textPatterns: [(String, String)] = [
         ("(?i)(x-goog-api-key\"?\\s*[:=]\\s*\"?)[^\"\\s,}&]+", "$1\(mask)"),
         ("(?i)\\b(key=)[^&\\s\"']+", "$1\(mask)"),

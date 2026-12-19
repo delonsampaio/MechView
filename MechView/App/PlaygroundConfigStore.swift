@@ -7,9 +7,7 @@ import MechViewKit
 struct PlaygroundConfigStore: RunConfigProviding {
     static let key = "mechview.playground.config.v1"
 
-    // `UserDefaults` is documented as thread-safe but is not marked `Sendable` in this SDK.
-    // It is only read and written whole (one key), so sharing the reference is safe.
-    nonisolated(unsafe) private let defaults: UserDefaults
+    private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

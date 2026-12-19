@@ -25,7 +25,8 @@ struct ThinkingChoices: Equatable {
             usesBudget = true
             allowsUnset = true
         case .unknown:
-            levels = [.minimal, .low, .medium, .high, .xhigh]
+            // The model's rules are not known, so no thinking field is sent: a level could be a 400.
+            levels = []
             usesBudget = false
             allowsUnset = true
         }
@@ -37,6 +38,20 @@ struct ThinkingChoices: Equatable {
         case .budget: usesBudget
         case .unset: allowsUnset
         }
+    }
+
+    /// The token budgets a Gemini 2.5 model takes. `-1` always means "dynamic". Pro cannot turn
+    /// thinking off, so its lowest budget is 128; the other 2.5 models (Flash, Flash-Lite, anything
+    /// unrecognised) take 0 up to 24576.
+    static func budgetRange(modelID: String) -> ClosedRange<Int> {
+        modelID.lowercased().contains("2.5-pro") ? 128...32768 : 0...24576
+    }
+
+    /// `nil` when `tokens` is usable for the model, otherwise the sentence to show.
+    static func budgetError(_ tokens: Int, modelID: String) -> String? {
+        let range = budgetRange(modelID: modelID)
+        if tokens == -1 || range.contains(tokens) { return nil }
+        return "Token budget must be -1 (dynamic) or \(range.lowerBound) to \(range.upperBound)."
     }
 
     /// `preferred` when valid, otherwise the nearest sensible choice.
@@ -96,6 +111,10 @@ final class PlaygroundViewModel {
     var fpsText: String { didSet { settingsChanged() } }
     var pass1Thinking: ThinkingConfig { didSet { settingsChanged() } }
     var pass2Thinking: ThinkingConfig { didSet { settingsChanged() } }
+    /// What the budget fields (Gemini 2.5) hold. Kept as typed, so a half-typed or invalid value
+    /// stays visible next to its error; `pass1Thinking` follows whenever the text is a valid number.
+    var pass1BudgetText: String { didSet { budgetTextChanged(pass1: true) } }
+    var pass2BudgetText: String { didSet { budgetTextChanged(pass1: false) } }
     var temperatureEnabled: Bool {
         didSet {
             if temperatureEnabled, temperatureText.isEmpty { temperatureText = "1.0" }
@@ -131,6 +150,9 @@ final class PlaygroundViewModel {
     private(set) var lastCall: PlaygroundCall?
 
     @ObservationIgnored private var lastResultGeneration = 0
+    /// Set while a whole config is being applied, so no half-applied mixture is saved.
+    @ObservationIgnored private var isApplying = false
+    @ObservationIgnored private let redactor: TextRedactor
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let client: (any GeminiClient)?
@@ -142,18 +164,27 @@ final class PlaygroundViewModel {
         store: any InspectionStore,
         pipeline: any PipelineControlling,
         client: (any GeminiClient)?,
-        configStore: PlaygroundConfigStore
+        configStore: PlaygroundConfigStore,
+        redactor: TextRedactor = TextRedactor()
     ) {
         self.store = store
         self.pipeline = pipeline
         self.client = client
         self.configStore = configStore
+        self.redactor = redactor
         let config = configStore.runConfig()
+        // A saved setting the screen cannot show (a level on an unknown model, "default" on
+        // Gemini 3/4) is replaced by the nearest choice it can show, so no picker has an empty selection.
+        let choices = ThinkingChoices(family: ModelFamily(modelID: config.modelID))
+        let pass1 = choices.valid(config.pass1Thinking, preferred: .medium)
+        let pass2 = choices.valid(config.pass2Thinking, preferred: .low)
         systemInstruction = config.systemInstruction
         modelID = config.modelID
         fpsText = String(config.fps)
-        pass1Thinking = config.pass1Thinking
-        pass2Thinking = config.pass2Thinking
+        pass1Thinking = pass1
+        pass2Thinking = pass2
+        pass1BudgetText = Self.budgetText(pass1)
+        pass2BudgetText = Self.budgetText(pass2)
         temperatureEnabled = config.temperature != nil
         temperatureText = config.temperature.map { String($0) } ?? ""
         mediaResolution = config.mediaResolution
@@ -165,21 +196,12 @@ final class PlaygroundViewModel {
 
     var thinkingChoices: ThinkingChoices { ThinkingChoices(family: ModelFamily(modelID: modelID)) }
 
-    /// The token budget as text (Gemini 2.5). Empty means the model default.
-    var pass1BudgetText: String {
-        get { Self.budgetText(pass1Thinking) }
-        set { pass1Thinking = Self.budget(from: newValue) }
-    }
-
-    var pass2BudgetText: String {
-        get { Self.budgetText(pass2Thinking) }
-        set { pass2Thinking = Self.budget(from: newValue) }
-    }
-
     private func normalizeThinking() {
         let choices = thinkingChoices
         pass1Thinking = choices.valid(pass1Thinking, preferred: .medium)
         pass2Thinking = choices.valid(pass2Thinking, preferred: .low)
+        pass1BudgetText = Self.budgetText(pass1Thinking)
+        pass2BudgetText = Self.budgetText(pass2Thinking)
     }
 
     private static func budgetText(_ thinking: ThinkingConfig) -> String {
@@ -187,9 +209,29 @@ final class PlaygroundViewModel {
         return ""
     }
 
-    private static func budget(from text: String) -> ThinkingConfig {
-        Int(text.trimmingCharacters(in: .whitespaces)).map { .budget($0) } ?? .unset
+    /// Empty is the model default; a whole number is a budget; anything else is `nil` (an error).
+    private static func budget(from text: String) -> ThinkingConfig? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .unset }
+        return Int(trimmed).map { .budget($0) }
     }
+
+    private func budgetTextChanged(pass1: Bool) {
+        guard thinkingChoices.usesBudget else { return }
+        let thinking = Self.budget(from: pass1 ? pass1BudgetText : pass2BudgetText) ?? .unset
+        if pass1 { pass1Thinking = thinking } else { pass2Thinking = thinking }
+    }
+
+    /// The error under a budget field, if the text is not an accepted budget.
+    private func budgetError(_ text: String) -> String? {
+        guard thinkingChoices.usesBudget else { return nil }
+        guard let thinking = Self.budget(from: text) else { return "Token budget must be a whole number." }
+        if case .budget(let tokens) = thinking { return ThinkingChoices.budgetError(tokens, modelID: modelID) }
+        return nil
+    }
+
+    var pass1BudgetError: String? { budgetError(pass1BudgetText) }
+    var pass2BudgetError: String? { budgetError(pass2BudgetText) }
 
     // MARK: Validation
 
@@ -202,6 +244,12 @@ final class PlaygroundViewModel {
             return "Model ID must use only letters, digits, dots, dashes and underscores."
         }
         return nil
+    }
+
+    /// The request is useless without its instructions, so an empty one is refused.
+    var instructionError: String? {
+        systemInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "The system instruction cannot be empty." : nil
     }
 
     var fpsError: String? {
@@ -233,7 +281,10 @@ final class PlaygroundViewModel {
         }
     }
 
-    var validationErrors: [String] { [modelIDError, fpsError, temperatureError, thinkingError].compactMap { $0 } }
+    var validationErrors: [String] {
+        [instructionError, modelIDError, fpsError, temperatureError, pass1BudgetError, pass2BudgetError, thinkingError]
+            .compactMap { $0 }
+    }
 
     /// The settings on screen as a `Sendable` value, or `nil` while any of them is invalid.
     var currentConfig: GeminiRunConfig? {
@@ -272,7 +323,28 @@ final class PlaygroundViewModel {
         if let config = currentConfig { configStore.save(config) }
     }
 
-    private func settingsChanged() { save() }
+    private func settingsChanged() {
+        if !isApplying { save() }
+    }
+
+    /// Puts every setting back to its default and forgets the saved ones.
+    func resetAllSettings() {
+        isApplying = true
+        let config = GeminiRunConfig()
+        systemInstruction = config.systemInstruction
+        modelID = config.modelID
+        fpsText = String(config.fps)
+        pass1Thinking = config.pass1Thinking
+        pass2Thinking = config.pass2Thinking
+        pass1BudgetText = Self.budgetText(config.pass1Thinking)
+        pass2BudgetText = Self.budgetText(config.pass2Thinking)
+        temperatureEnabled = config.temperature != nil
+        temperatureText = config.temperature.map { String($0) } ?? ""
+        mediaResolution = config.mediaResolution
+        pass2Concurrency = config.pass2Concurrency
+        isApplying = false
+        configStore.reset()
+    }
 
     // MARK: Model list
 
@@ -287,7 +359,7 @@ final class PlaygroundViewModel {
             models = try await client.listModels()
         } catch {
             models = []
-            modelListError = Self.readable(error)
+            modelListError = readable(error)
         }
     }
 
@@ -358,25 +430,25 @@ final class PlaygroundViewModel {
         if let pass1Data, let file = try? JSONDecoder().decode(Pass1FileContents.self, from: pass1Data) {
             lastFindings = file.findings
             lastDroppedCount = file.dropped?.count ?? 0
-            lastRawResponse = file.rawResponse.map { Redactor.redact(text: $0) }
+            lastRawResponse = file.rawResponse.map { redactor($0) }
         }
         if let callData, let log = try? JSONDecoder().decode(CallLog.self, from: callData) {
-            lastCall = Self.display(log)
+            lastCall = display(log)
         }
     }
 
-    private static func display(_ log: CallLog) -> PlaygroundCall {
+    private func display(_ log: CallLog) -> PlaygroundCall {
         let headers = Redactor.redact(headers: log.redactedHeaders)
             .sorted { $0.key < $1.key }
             .map { "\($0.key): \($0.value)" }
             .joined(separator: "\n")
         return PlaygroundCall(
             method: log.method,
-            path: Redactor.redact(text: log.path),
+            path: redactor(log.path),
             statusCode: log.statusCode,
             durationText: String(format: "%.1f s", log.durationSeconds),
-            headers: Redactor.redact(text: headers),
-            requestBody: Redactor.redact(text: prettyPrinted(log.requestBody)))
+            headers: redactor(headers),
+            requestBody: redactor(Self.prettyPrinted(log.requestBody)))
     }
 
     private static func prettyPrinted(_ data: Data) -> String {
@@ -428,7 +500,7 @@ final class PlaygroundViewModel {
                 rerunError = "This run is busy; try again when it finishes."
             } else if state.stage == .failed {
                 let message = state.failureMessage ?? ""
-                rerunError = Redactor.redact(text: message.isEmpty ? "The re-run failed." : message)
+                rerunError = redactor(message.isEmpty ? "The re-run failed." : message)
             }
         }
         isRerunning = false
@@ -436,8 +508,8 @@ final class PlaygroundViewModel {
         await load()
     }
 
-    private static func readable(_ error: any Error) -> String {
+    private func readable(_ error: any Error) -> String {
         let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        return Redactor.redact(text: text)
+        return redactor(text)
     }
 }
