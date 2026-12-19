@@ -74,21 +74,19 @@ private actor FakePipeline: PipelineControlling {
 /// `start` blocks until released, so a test can look at the screen while a retry is under way.
 private actor GatedPipeline: PipelineControlling {
     private var startCalled = false
-    private var callWaiters: [CheckedContinuation<Void, Never>] = []
     private var release: CheckedContinuation<Void, Never>?
     private var released = false
 
     func start(run: UUID, config: GeminiRunConfig) async {
         startCalled = true
-        for waiter in callWaiters { waiter.resume() }
-        callWaiters = []
         if released { return }
         await withCheckedContinuation { release = $0 }
     }
 
+    /// Bounded like `waitUntil` (about two seconds): a start that never comes fails the test's own
+    /// expectations instead of hanging the run.
     func waitUntilStartCalled() async {
-        if startCalled { return }
-        await withCheckedContinuation { callWaiters.append($0) }
+        for _ in 0..<400 where !startCalled { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     func releaseStart() {
@@ -111,21 +109,19 @@ private actor GatedPipeline: PipelineControlling {
 private actor LivePipeline: PipelineControlling {
     private var live: [AsyncStream<RunState>.Continuation] = []
     private var startCalled = false
-    private var callWaiters: [CheckedContinuation<Void, Never>] = []
     private var release: CheckedContinuation<Void, Never>?
     private var released = false
 
     func start(run: UUID, config: GeminiRunConfig) async {
         startCalled = true
-        for waiter in callWaiters { waiter.resume() }
-        callWaiters = []
         if released { return }
         await withCheckedContinuation { release = $0 }
     }
 
+    /// Bounded like `waitUntil` (about two seconds): a start that never comes fails the test's own
+    /// expectations instead of hanging the run.
     func waitUntilStartCalled() async {
-        if startCalled { return }
-        await withCheckedContinuation { callWaiters.append($0) }
+        for _ in 0..<400 where !startCalled { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     func releaseStart() {

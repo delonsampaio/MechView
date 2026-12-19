@@ -10,6 +10,12 @@ public struct ReportFinding: Codable, Sendable, Equatable {
     /// The timestamp of the frame the box belongs to (`frames/<id>.jpg`). Nil for reports written before this field existed.
     public var usedTimestamp: Double?
 
+    private enum CodingKeys: String, CodingKey {
+        case finding, hasArrow
+        case box2d = "box_2d"
+        case usedTimestamp
+    }
+
     public init(finding: Finding, hasArrow: Bool, box2d: [Int]? = nil, usedTimestamp: Double? = nil) {
         self.finding = finding
         self.hasArrow = hasArrow

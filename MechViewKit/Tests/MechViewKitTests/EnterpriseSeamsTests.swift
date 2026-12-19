@@ -90,7 +90,7 @@ import Testing
             findings: [ReportFinding(finding: finding, hasArrow: false)]
         )
         let reportJSON = try #require(String(data: try JSONEncoder().encode(report), encoding: .utf8))
-        for key in ["scope", "box2d", "usedTimestamp"] { #expect(!reportJSON.contains("\"\(key)\"")) }
+        for key in ["scope", "box_2d", "box2d", "usedTimestamp"] { #expect(!reportJSON.contains("\"\(key)\"")) }
     }
 
     @Test func runStateSeamFieldsRoundTrip() throws {
@@ -132,6 +132,10 @@ import Testing
         let back = try JSONDecoder().decode(InspectionReport.self, from: try JSONEncoder().encode(report))
         #expect(back.findings == report.findings)
         #expect(back.scope == report.scope)
+        // The key matches Pass2Result, pass2/<id>.json and Annotation.
+        let json = try #require(String(data: try JSONEncoder().encode(report), encoding: .utf8))
+        #expect(json.contains("\"box_2d\":[10,20,300,400]"))
+        #expect(!json.contains("\"box2d\""))
     }
 
     // MARK: make

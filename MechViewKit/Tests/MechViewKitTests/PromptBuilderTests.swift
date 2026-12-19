@@ -244,7 +244,7 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
     @Test func greenFindingsRuleCoversSpokenGreenMeasurementsAndCosmeticItems() throws {
         let text = DefaultSystemInstruction.text
         for phrase in [
-            "Include green findings only when the mechanic explicitly says an item is good or fine, speaks a measurement for a threshold item above that lands in the green range, or narrates a cosmetic item (the exception above).",
+            "Include green findings only when the mechanic explicitly says an item is good or fine, speaks a measurement for brake pads, tire tread or resting (engine-off) battery voltage that lands in the green range, or narrates a cosmetic item (the exception above).",
             "If the video contains no inspection findings, return `{\"findings\": []}`.",
         ] {
             #expect(text.contains(phrase), "missing: \(phrase)")
