@@ -76,7 +76,8 @@ private func body(_ overrides: [String: String] = [:]) -> Data {
 }
 
 @Test func vinPathSegmentIsEncodedWithAlphanumericsOnly() async throws {
-    let nasty = ["AB/CD", "AB?CD", "AB%CD", "AB CD", "A#B&C=D", ""]
+    // (An empty VIN never reaches the URL: see emptyOrWhitespaceVINSendsNoRequest.)
+    let nasty = ["AB/CD", "AB?CD", "AB%CD", "AB CD", "A#B&C=D"]
     for raw in nasty {
         let (p, transport) = provider([.response(200, body())])
         // VIN() strips whitespace itself, so the others go through as typed.
@@ -94,6 +95,15 @@ private func body(_ overrides: [String: String] = [:]) -> Data {
         // Every non-alphanumeric character is percent-escaped (so only letters, digits and "%XX" remain).
         let stripped = segment.replacingOccurrences(of: "%[0-9A-F]{2}", with: "", options: .regularExpression)
         #expect(stripped.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
+    }
+}
+
+@Test func emptyOrWhitespaceVINSendsNoRequest() async throws {
+    for raw in ["", "   ", " - \n\t", "\u{200B}\u{FEFF}"] {
+        let (p, transport) = provider([.response(200, body())])
+        await #expect(throws: VehicleLookupError.unreadableReply) { try await p.decode(VIN(raw)) }
+        await #expect(throws: VehicleLookupError.unreadableReply) { try await p.decode(VIN(raw), modelYear: "2003") }
+        #expect(await transport.urls.isEmpty)
     }
 }
 
@@ -595,4 +605,41 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         let (pRecalls, _) = provider([.response(200, catalog([])), .response(400, Data(bad.utf8))])
         #expect(try await pRecalls.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
     }
+}
+
+// MARK: - "None of these": the decoded (vPIC) name, looked up directly
+
+@Test func decodedNameLookupSkipsTheCatalogAndUsesTheVPICName() async throws {
+    let (p, transport) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
+    let lookup = try await p.recallsUnderDecodedName(for: vehicle(model: " X3 xDrive "))
+    #expect(await transport.urls.map(\.absoluteString) ==
+        ["https://api.nhtsa.gov/recalls/recallsByVehicle?make=BMW&model=X3%20xDrive&modelYear=2011"])
+    #expect(lookup.status == .checked)
+    #expect(lookup.recalls.count == 4)
+    #expect(lookup.queriedModel == "X3 xDrive")
+    #expect(lookup.queriedMake == "BMW")
+    #expect(lookup.queriedYear == "2011")
+}
+
+@Test func decodedNameLookupNeverReportsAFalseZero() async throws {
+    // The documented 400 + empty list under a non-catalog name is "no match", never "0 recalls".
+    let (p, _) = provider([.response(400, fixture("recalls-nomatch-400.json"))])
+    let lookup = try await p.recallsUnderDecodedName(for: vehicle(model: "X3 xDrive"))
+    #expect(lookup.status == .noMatch)
+    #expect(lookup.recalls.isEmpty)
+
+    // A 200 with an empty list is the same "no match".
+    let (p2, _) = provider([.response(200, emptyRecalls200)])
+    #expect(try await p2.recallsUnderDecodedName(for: vehicle()).status == .noMatch)
+
+    // Offline is "not checked"; missing fields send nothing.
+    let (p3, _) = provider([.failure(.notConnectedToInternet)])
+    #expect(try await p3.recallsUnderDecodedName(for: vehicle()).status == .notChecked(reason: "offline"))
+    let (p4, transport4) = provider([])
+    #expect(isNotChecked(try await p4.recallsUnderDecodedName(for: vehicle(model: "  ")).status))
+    #expect(await transport4.urls.isEmpty)
+
+    // Cancellation is thrown, not mapped.
+    let (p5, _) = provider([.cancelled])
+    await #expect(throws: CancellationError.self) { try await p5.recallsUnderDecodedName(for: vehicle()) }
 }

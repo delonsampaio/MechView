@@ -1,11 +1,15 @@
 import Foundation
 
-/// The M2 seam for vehicle data. `recalls` throws ONLY `CancellationError`: every other failure comes back
-/// inside the returned `RecallLookup` (`.notChecked` / `.noMatch`). `decode` throws `VehicleLookupError`
-/// (or `CancellationError`).
+/// The M2 seam for vehicle data. `recalls` and `recallsUnderDecodedName` throw ONLY `CancellationError`: every
+/// other failure comes back inside the returned `RecallLookup` (`.notChecked` / `.noMatch`). `decode` throws
+/// `VehicleLookupError` (or `CancellationError`); an empty VIN is refused before any request.
 public protocol VehicleDataProvider: Sendable {
     func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo
+    /// `modelOverride` is only ever a name the user picked from the offered `.needsModelPick` list.
     func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup
+    /// "None of these": the recalls under the decoded (vPIC) model name, skipping the catalog. That name is not
+    /// from the recall catalog, so an empty answer is `.noMatch`, never a checked zero.
+    func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup
 }
 
 extension VehicleDataProvider {

@@ -12,7 +12,9 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
 
     // MARK: Decode
 
+    /// An empty VIN (nothing left after normalising) is refused before any request is built.
     public func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo {
+        guard !vin.value.isEmpty else { throw VehicleLookupError.unreadableReply }
         let request = try Self.decodeRequest(vin, modelYear: modelYear)
         let (data, response) = try await send(request)
         guard response.statusCode == 200 else { throw VehicleLookupError.http(response.statusCode) }
@@ -82,6 +84,23 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         case .candidates, .none:
             return try await recallsStep(year: year, make: make, model: vPICModel, fromCatalog: false, result)
         }
+    }
+
+    /// "None of these": recallsByVehicle under the vPIC model name, no catalog step. The name is not a catalog
+    /// name, so an empty answer is `.noMatch` (never a checked zero).
+    public func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
+        let year = vehicle.modelYear.trimmingCharacters(in: .whitespacesAndNewlines)
+        let make = vehicle.make.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = vehicle.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        func result(_ status: RecallLookup.Status, model: String = model, recalls: [Recall] = []) -> RecallLookup {
+            RecallLookup(status: status, queriedMake: make, queriedModel: model, queriedYear: year,
+                         recalls: recalls, fetchedAt: now())
+        }
+        guard !year.isEmpty, !make.isEmpty, !model.isEmpty else {
+            return result(.notChecked(reason: "missing year, make or model"))
+        }
+        try Task.checkCancellation()
+        return try await recallsStep(year: year, make: make, model: model, fromCatalog: false, result)
     }
 
     /// recallsByVehicle. `fromCatalog` decides what an empty answer means: a catalog name with no records is a
