@@ -1,0 +1,150 @@
+import Foundation
+
+/// File-system `InspectionStore`: `<root>/<uuid>/` per run. Every write goes to a
+/// temp file in the same directory and is then renamed over the destination.
+public actor FileInspectionStore: InspectionStore {
+    private let root: URL
+    /// Test seam: runs after the temp file is written and before it replaces the
+    /// destination. A throw here simulates a failure mid-write.
+    private let afterTempWrite: @Sendable (URL) throws -> Void
+
+    public init(root: URL) {
+        self.root = root
+        self.afterTempWrite = { _ in }
+    }
+
+    init(root: URL, afterTempWrite: @escaping @Sendable (URL) throws -> Void) {
+        self.root = root
+        self.afterTempWrite = afterTempWrite
+    }
+
+    public nonisolated func url(for file: RunFile, run: UUID) -> URL {
+        runFolder(run).appendingPathComponent(file.relativePath, isDirectory: false)
+    }
+
+    public func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
+        let id = UUID()
+        let ext = source.pathExtension
+        let originalName = ext.isEmpty ? "original" : "original.\(ext)"
+        let folder = runFolder(id)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try atomicWrite(to: folder.appendingPathComponent(RunFile.safeFileName(originalName))) { temp in
+                try FileManager.default.copyItem(at: source, to: temp)
+            }
+            let state = RunState(
+                id: id,
+                createdAt: Date(),
+                originalFileName: originalName,
+                durationSeconds: durationSeconds,
+                stage: .saved
+            )
+            try saveState(state)
+            return state
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    public func state(for run: UUID) async throws -> RunState {
+        try loadState(run)
+    }
+
+    public func save(_ state: RunState) async throws {
+        try saveState(state)
+    }
+
+    public func write(_ data: Data, _ file: RunFile, run: UUID) async throws {
+        try writeData(data, to: url(for: file, run: run))
+    }
+
+    public func read(_ file: RunFile, run: UUID) async throws -> Data? {
+        let url = url(for: file, run: run)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    public func listRuns() async throws -> [RunState] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var runs: [RunState] = []
+        for entry in entries {
+            guard let id = UUID(uuidString: entry.lastPathComponent),
+                  let state = try? loadState(id) else { continue }
+            runs.append(state)
+        }
+        return runs.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    public func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int {
+        var state = try loadState(run)
+        let next = state.revision + 1
+        try writeData(Self.encoder.encode(config), to: url(for: .config(next), run: run))
+        state.revision = next
+        try saveState(state)
+        return next
+    }
+
+    // MARK: - Internals
+
+    private nonisolated func runFolder(_ run: UUID) -> URL {
+        root.appendingPathComponent(run.uuidString, isDirectory: true)
+    }
+
+    private func stateURL(_ run: UUID) -> URL {
+        runFolder(run).appendingPathComponent("state.json", isDirectory: false)
+    }
+
+    private func loadState(_ run: UUID) throws -> RunState {
+        guard let data = try? Data(contentsOf: stateURL(run)) else {
+            throw InspectionStoreError.runNotFound(run)
+        }
+        return try Self.decoder.decode(RunState.self, from: data)
+    }
+
+    private func saveState(_ state: RunState) throws {
+        try writeData(Self.encoder.encode(state), to: stateURL(state.id))
+    }
+
+    private func writeData(_ data: Data, to destination: URL) throws {
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try atomicWrite(to: destination) { try data.write(to: $0) }
+    }
+
+    /// Fills a temp file next to `destination`, then replaces the destination with it.
+    /// On any failure the temp file is removed and the old content stays.
+    private func atomicWrite(to destination: URL, fill: (URL) throws -> Void) throws {
+        let temp = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try fill(temp)
+            try afterTempWrite(temp)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+    }
+
+    // Dates as epoch seconds (lossless doubles) so ordering never ties at second precision.
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .secondsSince1970
+        return e
+    }
+
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .secondsSince1970
+        return d
+    }
+}

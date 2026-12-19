@@ -8,8 +8,6 @@ public struct GeminiRESTClient: GeminiClient {
     private static let apiVersion = "/v1beta"
     private static let maxRetries = 3
     private static let maxRetryAfterSeconds = 60.0
-    /// Header names whose values are masked in `CallLog`.
-    private static let secretHeaders: Set<String> = ["x-goog-api-key", "authorization", "proxy-authorization"]
 
     private let baseURL: URL
     private let authorizer: any RequestAuthorizer
@@ -171,9 +169,9 @@ public struct GeminiRESTClient: GeminiClient {
     private func makeLog(_ request: URLRequest, status: Int, seconds: Double) -> CallLog {
         var headers: [String: String] = [:]
         for (name, value) in request.allHTTPHeaderFields ?? [:] {
-            let key = name.lowercased()
-            headers[key] = Self.secretHeaders.contains(key) ? "***" : value
+            headers[name.lowercased()] = value
         }
+        headers = Redactor.redact(headers: headers)
         return CallLog(
             method: request.httpMethod ?? "GET",
             path: request.url?.path ?? "",
