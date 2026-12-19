@@ -1,0 +1,390 @@
+import Foundation
+import Testing
+@testable import MechViewKit
+
+// MARK: - Fakes
+
+private enum Step: Sendable {
+    case response(Int, String, [String: String])
+    case failure(URLError.Code)
+}
+
+private struct Recorded: Sendable {
+    var request: URLRequest
+    var isUpload: Bool
+    var uploadFile: URL?
+}
+
+private actor ScriptedTransport: HTTPTransport {
+    private var script: [Step]
+    private(set) var recorded: [Recorded] = []
+
+    init(_ script: [Step]) { self.script = script }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        recorded.append(Recorded(request: request, isUpload: false, uploadFile: nil))
+        return try next(for: request)
+    }
+
+    func upload(_ request: URLRequest, fromFile: URL) async throws -> (Data, HTTPURLResponse) {
+        recorded.append(Recorded(request: request, isUpload: true, uploadFile: fromFile))
+        return try next(for: request)
+    }
+
+    private func next(for request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        guard !script.isEmpty else { throw URLError(.cannotConnectToHost) }
+        switch script.removeFirst() {
+        case .failure(let code):
+            throw URLError(code)
+        case .response(let status, let body, let headers):
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            return (Data(body.utf8), response)
+        }
+    }
+}
+
+private actor SleepRecorder {
+    private(set) var delays: [Duration] = []
+    func record(_ d: Duration) { delays.append(d) }
+}
+
+private let testKey = "AIzaSy-SECRET-TEST-KEY-123"
+private let uploadSessionURL =
+    "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=abc123&upload_protocol=resumable"
+
+private func makeClient(
+    _ script: [Step],
+    key: String = testKey
+) -> (GeminiRESTClient, ScriptedTransport, SleepRecorder) {
+    let transport = ScriptedTransport(script)
+    let sleeps = SleepRecorder()
+    let client = GeminiRESTClient(
+        authorizer: APIKeyAuthorizer(apiKey: key),
+        transport: transport,
+        sleep: { await sleeps.record($0) }
+    )
+    return (client, transport, sleeps)
+}
+
+private func tempVideo(bytes: Int = 2048) throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mechview-test-\(UUID().uuidString).mp4")
+    try Data(repeating: 7, count: bytes).write(to: url)
+    return url
+}
+
+private let wrappedFile = """
+{"file":{"name":"files/abc123","uri":"https://generativelanguage.googleapis.com/v1beta/files/abc123","mimeType":"video/mp4","state":"PROCESSING"}}
+"""
+private func plainFile(state: String) -> String {
+    """
+    {"name":"files/abc123","uri":"https://generativelanguage.googleapis.com/v1beta/files/abc123","mimeType":"video/mp4","state":"\(state)"}
+    """
+}
+private let expectedProcessing = GeminiFile(
+    name: "files/abc123",
+    uri: "https://generativelanguage.googleapis.com/v1beta/files/abc123",
+    mimeType: "video/mp4",
+    state: .processing
+)
+
+private let startStep = Step.response(200, "{}", ["x-goog-upload-url": uploadSessionURL])
+private func okReply(_ text: String = "hi") -> Step {
+    .response(200, #"{"candidates":[{"content":{"parts":[{"text":"\#(text)"}]}}]}"#, [:])
+}
+
+private func header(_ r: URLRequest, _ name: String) -> String? {
+    r.value(forHTTPHeaderField: name)
+}
+
+// MARK: - Tests
+
+@Suite struct GeminiRESTClientTests {
+    @Test func uploadStartsResumableSessionWithRequiredHeaders() async throws {
+        let file = try tempVideo(bytes: 2048)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (client, transport, _) = makeClient([startStep, .response(200, wrappedFile, [:])])
+
+        _ = try await client.uploadFile(at: file, mimeType: "video/mp4", displayName: "inspection.mp4")
+
+        let first = await transport.recorded[0]
+        #expect(first.request.httpMethod == "POST")
+        #expect(first.request.url?.path == "/upload/v1beta/files")
+        #expect(header(first.request, "X-Goog-Upload-Protocol") == "resumable")
+        #expect(header(first.request, "X-Goog-Upload-Command") == "start")
+        #expect(header(first.request, "X-Goog-Upload-Header-Content-Length") == "2048")
+        #expect(header(first.request, "X-Goog-Upload-Header-Content-Type") == "video/mp4")
+        #expect(header(first.request, "Content-Type") == "application/json")
+        let body = try #require(first.request.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: [String: String]])
+        #expect(json == ["file": ["display_name": "inspection.mp4"]])
+
+        // Session URL (lowercase header in the fake) is what the bytes go to.
+        let second = await transport.recorded[1]
+        #expect(second.isUpload)
+        #expect(second.uploadFile == file)
+        #expect(second.request.url?.absoluteString == uploadSessionURL)
+        #expect(header(second.request, "X-Goog-Upload-Offset") == "0")
+        #expect(header(second.request, "X-Goog-Upload-Command") == "upload, finalize")
+    }
+
+    @Test func missingUploadURLHeaderIsMalformed() async throws {
+        let file = try tempVideo()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (client, _, _) = makeClient([.response(200, "{}", [:])])
+        await #expect(throws: GeminiError.malformedResponse) {
+            try await client.uploadFile(at: file, mimeType: "video/mp4", displayName: "x.mp4")
+        }
+    }
+
+    @Test func finalizeDecodesWrappedFile() async throws {
+        let file = try tempVideo()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (client, _, _) = makeClient([startStep, .response(200, wrappedFile, [:])])
+        let result = try await client.uploadFile(at: file, mimeType: "video/mp4", displayName: "x.mp4")
+        #expect(result == expectedProcessing)
+    }
+
+    @Test func pollDecodesUnwrappedFile() async throws {
+        let (client, _, _) = makeClient([.response(200, plainFile(state: "PROCESSING"), [:])])
+        let result = try await client.file(named: "files/abc123")
+        #expect(result == expectedProcessing)
+    }
+
+    @Test func waitUntilActivePollsThenReturns() async throws {
+        let (client, transport, _) = makeClient([
+            .response(200, plainFile(state: "PROCESSING"), [:]),
+            .response(200, plainFile(state: "ACTIVE"), [:]),
+        ])
+        let sleeps = SleepRecorder()
+        let result = try await client.waitUntilActive(
+            expectedProcessing, pollEvery: .seconds(2), timeout: .seconds(60),
+            sleep: { await sleeps.record($0) })
+        #expect(result.state == .active)
+        #expect(await transport.recorded.count == 2)
+        #expect(await sleeps.delays == [.seconds(2), .seconds(2)])
+    }
+
+    @Test func waitUntilActiveReturnsImmediatelyWhenAlreadyActive() async throws {
+        let (client, transport, _) = makeClient([])
+        var active = expectedProcessing
+        active.state = .active
+        let result = try await client.waitUntilActive(active, pollEvery: .seconds(1), timeout: .seconds(5))
+        #expect(result == active)
+        #expect(await transport.recorded.isEmpty)
+    }
+
+    @Test func failedStateThrowsFileFailed() async throws {
+        let (client, _, _) = makeClient([.response(200, plainFile(state: "FAILED"), [:])])
+        await #expect(throws: GeminiError.fileFailed("files/abc123")) {
+            try await client.waitUntilActive(
+                expectedProcessing, pollEvery: .seconds(1), timeout: .seconds(60), sleep: { _ in })
+        }
+    }
+
+    @Test func neverActiveTimesOut() async throws {
+        let processing = Step.response(200, plainFile(state: "PROCESSING"), [:])
+        let (client, transport, _) = makeClient(Array(repeating: processing, count: 10))
+        let sleeps = SleepRecorder()
+        await #expect(throws: GeminiError.timedOut) {
+            try await client.waitUntilActive(
+                expectedProcessing, pollEvery: .seconds(5), timeout: .seconds(20),
+                sleep: { await sleeps.record($0) })
+        }
+        #expect(await sleeps.delays.count == 4)
+        #expect(await transport.recorded.count == 4)
+    }
+
+    @Test func keyGoesInHeaderNotURL() async throws {
+        let file = try tempVideo()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (client, transport, _) = makeClient([
+            startStep,
+            .response(200, wrappedFile, [:]),
+            .response(200, plainFile(state: "ACTIVE"), [:]),
+            okReply(),
+            .response(200, #"{"models":[]}"#, [:]),
+        ])
+        _ = try await client.uploadFile(at: file, mimeType: "video/mp4", displayName: "x.mp4")
+        _ = try await client.file(named: "files/abc123")
+        _ = try await client.generate(model: "gemini-4-hydrogen", body: Data("{}".utf8))
+        _ = try await client.listModels()
+
+        let recorded = await transport.recorded
+        #expect(recorded.count == 5)
+        for (index, item) in recorded.enumerated() {
+            let url = try #require(item.request.url)
+            #expect(url.host == "generativelanguage.googleapis.com")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(!query.contains { $0.name.lowercased() == "key" })
+            #expect(!url.absoluteString.contains(testKey))
+            if index == 1 {
+                // Finalize to the X-Goog-Upload-URL omits the key (verified live in Task 11).
+                #expect(header(item.request, "x-goog-api-key") == nil)
+            } else {
+                #expect(header(item.request, "x-goog-api-key") == testKey)
+            }
+        }
+    }
+
+    @Test func requestPathsAreCorrect() async throws {
+        let (client, transport, _) = makeClient([
+            .response(200, plainFile(state: "ACTIVE"), [:]),
+            okReply(),
+            .response(200, #"{"models":[]}"#, [:]),
+        ])
+        _ = try await client.file(named: "files/abc123")
+        _ = try await client.generate(model: "gemini-4-hydrogen", body: Data("{}".utf8))
+        _ = try await client.listModels()
+
+        let r = await transport.recorded.map(\.request)
+        #expect(r[0].httpMethod == "GET")
+        #expect(r[0].url?.path == "/v1beta/files/abc123")
+        #expect(r[1].httpMethod == "POST")
+        #expect(r[1].url?.path == "/v1beta/models/gemini-4-hydrogen:generateContent")
+        #expect(header(r[1], "Content-Type") == "application/json")
+        #expect(r[1].httpBody == Data("{}".utf8))
+        #expect(r[2].httpMethod == "GET")
+        #expect(r[2].url?.path == "/v1beta/models")
+    }
+
+    @Test func retries429And5xxThenSucceeds() async throws {
+        let (client, transport, sleeps) = makeClient([
+            .response(429, "{}", ["Retry-After": "7"]),
+            .response(503, "{}", [:]),
+            .response(500, "{}", [:]),
+            okReply("done"),
+        ])
+        let result = try await client.generate(model: "m", body: Data("{}".utf8))
+        #expect(result.text == "done")
+        #expect(await transport.recorded.count == 4)
+        // Retry-After wins for the first retry; later retries use the doubling schedule.
+        #expect(await sleeps.delays == [.seconds(7), .seconds(2), .seconds(4)])
+    }
+
+    @Test func defaultRetryDelaysDoubleFromOneSecond() async throws {
+        let (client, _, sleeps) = makeClient([
+            .response(500, "{}", [:]),
+            .response(500, "{}", [:]),
+            .response(500, "{}", [:]),
+            okReply(),
+        ])
+        _ = try await client.generate(model: "m", body: Data("{}".utf8))
+        #expect(await sleeps.delays == [.seconds(1), .seconds(2), .seconds(4)])
+    }
+
+    @Test func persistent429MapsToQuotaExhausted() async throws {
+        let (client, transport, sleeps) = makeClient(Array(repeating: .response(429, "{}", [:]), count: 4))
+        await #expect(throws: GeminiError.quotaExhausted) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+        #expect(await transport.recorded.count == 4)
+        #expect(await sleeps.delays.count == 3)
+    }
+
+    @Test func persistent5xxMapsToHTTPError() async throws {
+        let (client, transport, _) = makeClient(
+            Array(repeating: .response(503, "overloaded", [:]), count: 4))
+        await #expect(throws: GeminiError.http(503, "overloaded")) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+        #expect(await transport.recorded.count == 4)
+    }
+
+    @Test func unauthorizedMapsAndDoesNotRetry() async throws {
+        for status in [401, 403] {
+            let (client, transport, sleeps) = makeClient([.response(status, "{}", [:])])
+            await #expect(throws: GeminiError.unauthorized) {
+                try await client.generate(model: "m", body: Data("{}".utf8))
+            }
+            #expect(await transport.recorded.count == 1)
+            #expect(await sleeps.delays.isEmpty)
+        }
+    }
+
+    @Test func otherClientErrorsDoNotRetry() async throws {
+        let (client, transport, _) = makeClient([.response(400, "bad schema", [:])])
+        await #expect(throws: GeminiError.http(400, "bad schema")) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+        #expect(await transport.recorded.count == 1)
+    }
+
+    @Test func urlTimeoutMapsToTimedOut() async throws {
+        let (client, _, _) = makeClient([.failure(.timedOut)])
+        await #expect(throws: GeminiError.timedOut) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+    }
+
+    @Test func emptyKeyThrowsMissingKeyWithoutNetwork() async throws {
+        let (client, transport, _) = makeClient([okReply()], key: "")
+        await #expect(throws: GeminiError.missingKey) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+        #expect(await transport.recorded.isEmpty)
+    }
+
+    @Test func generateSkipsThoughtParts() async throws {
+        let body = """
+        {"candidates":[{"content":{"parts":[{"text":"private reasoning","thought":true},{"text":"Hello "},{"text":"world"}]}}]}
+        """
+        let (client, _, _) = makeClient([.response(200, body, [:])])
+        let result = try await client.generate(model: "m", body: Data("{}".utf8))
+        #expect(result.text == "Hello world")
+    }
+
+    @Test func generateWithoutTextIsMalformed() async throws {
+        let (client, _, _) = makeClient([.response(200, #"{"promptFeedback":{"blockReason":"SAFETY"}}"#, [:])])
+        await #expect(throws: GeminiError.malformedResponse) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+    }
+
+    @Test func generateReturnsTextAndRawJSON() async throws {
+        let raw = #"{"candidates":[{"content":{"parts":[{"text":"answer"}]}}],"usageMetadata":{"totalTokenCount":9}}"#
+        let (client, _, _) = makeClient([.response(200, raw, [:])])
+        let result = try await client.generate(model: "m", body: Data("{}".utf8))
+        #expect(result.text == "answer")
+        #expect(result.rawJSON == Data(raw.utf8))
+    }
+
+    @Test func callLogRedactsKeyAndCapturesTimings() async throws {
+        let (client, _, _) = makeClient([okReply()])
+        let requestBody = Data(#"{"contents":[]}"#.utf8)
+        let result = try await client.generate(model: "gemini-4-hydrogen", body: requestBody)
+        let log = result.log
+        #expect(log.redactedHeaders["x-goog-api-key"] == "***")
+        #expect(log.method == "POST")
+        #expect(log.path == "/v1beta/models/gemini-4-hydrogen:generateContent")
+        #expect(log.requestBody == requestBody)
+        #expect(log.statusCode == 200)
+        #expect(log.durationSeconds >= 0)
+        // No field of the log carries the key.
+        let flattened = [log.method, log.path, String(decoding: log.requestBody, as: UTF8.self)]
+            + log.redactedHeaders.map { "\($0.key)=\($0.value)" }
+        #expect(!flattened.joined().contains(testKey))
+        #expect(!String(describing: log).contains(testKey))
+    }
+
+    @Test func listModelsStripsModelsPrefix() async throws {
+        let body = #"{"models":[{"name":"models/gemini-4-hydrogen"},{"name":"models/gemini-3.5-flash-lite"}]}"#
+        let (client, _, _) = makeClient([.response(200, body, [:])])
+        let models = try await client.listModels()
+        #expect(models == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
+    }
+
+    @Test func errorDescriptionsAreReadableAndKeyFree() {
+        let all: [GeminiError] = [
+            .missingKey, .unauthorized, .quotaExhausted, .http(500, "boom"),
+            .http(502, ""), .fileFailed("files/abc"), .malformedResponse, .timedOut,
+        ]
+        for error in all {
+            let text = error.errorDescription ?? ""
+            #expect(!text.isEmpty)
+            #expect(!text.contains(testKey))
+        }
+        #expect(String(describing: APIKeyAuthorizer(apiKey: testKey)) == "APIKeyAuthorizer(***)")
+    }
+}
