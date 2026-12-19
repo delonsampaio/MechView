@@ -1,0 +1,262 @@
+import MechViewKit
+import SwiftUI
+
+/// The hidden Prompt Playground (SPEC section 10): edit the Gemini settings and re-run Pass 1 on a
+/// finished run. Opened by a long press on the Home title.
+struct PlaygroundView: View {
+    @State var model: PlaygroundViewModel
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                instructionSection
+                modelSection
+                requestSection
+                rerunSection
+                if model.lastRevision != nil { resultSection }
+            }
+            .accessibilityIdentifier("playground.root")
+            .navigationTitle("Prompt Playground")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        model.save()
+                        onDone()
+                    }
+                    .accessibilityIdentifier("playground.done")
+                }
+            }
+            .task { await model.load() }
+        }
+    }
+
+    // MARK: System instruction
+
+    private var instructionSection: some View {
+        Section {
+            TextEditor(text: $model.systemInstruction)
+                .font(.footnote.monospaced())
+                .frame(height: 200)
+                .accessibilityIdentifier("playground.instruction")
+            Button("Reset to default") { model.resetInstruction() }
+                .accessibilityIdentifier("playground.resetInstruction")
+        } header: {
+            Text("System instruction")
+        }
+    }
+
+    // MARK: Model
+
+    private var modelSection: some View {
+        Section("Model") {
+            TextField("Model ID", text: $model.modelID)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("playground.modelID")
+            Button {
+                Task { await model.listModels() }
+            } label: {
+                HStack {
+                    Text("List models")
+                    if model.isListingModels { ProgressView() }
+                }
+            }
+            .disabled(!model.canListModels)
+            .accessibilityIdentifier("playground.listModels")
+            if let error = model.modelListError {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            ForEach(model.models, id: \.self) { id in
+                Button {
+                    model.selectModel(id)
+                } label: {
+                    HStack {
+                        Text(id).font(.footnote.monospaced())
+                        Spacer()
+                        if id == model.modelID { Image(systemName: "checkmark") }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+        }
+    }
+
+    // MARK: Request settings
+
+    private var requestSection: some View {
+        Section("Request") {
+            HStack {
+                Text("Frames per second")
+                Spacer()
+                TextField("1.0", text: $model.fpsText)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 70)
+                    .accessibilityIdentifier("playground.fps")
+                Stepper("Frames per second", onIncrement: model.incrementFPS, onDecrement: model.decrementFPS)
+                    .labelsHidden()
+            }
+            if let error = model.fpsError { errorText(error) }
+
+            thinkingControl("Pass 1 thinking", selection: $model.pass1Thinking, budget: $model.pass1BudgetText)
+            thinkingControl("Pass 2 thinking", selection: $model.pass2Thinking, budget: $model.pass2BudgetText)
+            if let error = model.validationErrors.first(where: { $0 != model.fpsError && $0 != model.temperatureError }) {
+                errorText(error)
+            }
+
+            Toggle("Set temperature", isOn: $model.temperatureEnabled)
+            if model.temperatureEnabled {
+                TextField("0 to 2", text: $model.temperatureText)
+                    .keyboardType(.decimalPad)
+                    .accessibilityIdentifier("playground.temperature")
+                if let error = model.temperatureError { errorText(error) }
+            }
+
+            Picker("Media resolution", selection: $model.mediaResolution) {
+                Text("Default").tag(MediaResolution?.none)
+                Text("Low").tag(MediaResolution?.some(.low))
+                Text("Medium").tag(MediaResolution?.some(.medium))
+                Text("High").tag(MediaResolution?.some(.high))
+            }
+
+            Stepper("Pass 2 concurrency: \(model.pass2Concurrency)", value: $model.pass2Concurrency, in: 1...6)
+        }
+    }
+
+    @ViewBuilder
+    private func thinkingControl(
+        _ title: String, selection: Binding<ThinkingConfig>, budget: Binding<String>
+    ) -> some View {
+        let choices = model.thinkingChoices
+        if choices.usesBudget {
+            HStack {
+                Text("\(title) (token budget)")
+                Spacer()
+                TextField("Model default", text: budget)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 120)
+            }
+        } else {
+            Picker(title, selection: levelBinding(selection)) {
+                if choices.allowsUnset { Text("Model default").tag(ThinkingLevel?.none) }
+                ForEach(choices.levels, id: \.self) { level in
+                    Text(level.rawValue).tag(ThinkingLevel?.some(level))
+                }
+            }
+        }
+    }
+
+    /// The picker works on an optional level; `nil` is "model default".
+    private func levelBinding(_ thinking: Binding<ThinkingConfig>) -> Binding<ThinkingLevel?> {
+        Binding(
+            get: {
+                if case .level(let level) = thinking.wrappedValue { return level }
+                return nil
+            },
+            set: { thinking.wrappedValue = $0.map { .level($0) } ?? .unset })
+    }
+
+    private func errorText(_ message: String) -> some View {
+        Text(message).font(.footnote).foregroundStyle(.red)
+    }
+
+    // MARK: Re-run
+
+    private var rerunSection: some View {
+        Section {
+            Picker("Run", selection: runSelection) {
+                ForEach(model.runs) { run in
+                    Text(run.title).tag(Optional(run.id))
+                }
+            }
+            .disabled(model.runs.isEmpty)
+            .accessibilityIdentifier("playground.runPicker")
+            if model.runs.isEmpty {
+                Text("No run with an uploaded video yet.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Button {
+                model.startRerun()
+            } label: {
+                HStack {
+                    Text("Re-run Pass 1")
+                    if model.isRerunning { ProgressView() }
+                }
+            }
+            .disabled(!model.canRerun)
+            .accessibilityIdentifier("playground.rerun")
+            if let status = model.rerunStatus {
+                Text(status).font(.footnote).foregroundStyle(.secondary)
+            }
+            if let error = model.rerunError { errorText(error) }
+        } header: {
+            Text("Re-run")
+        } footer: {
+            Text("Saves these settings, reuses the uploaded video and starts a new revision.")
+        }
+    }
+
+    private var runSelection: Binding<UUID?> {
+        Binding(
+            get: { model.selectedRunID },
+            set: { id in
+                guard let id else { return }
+                Task { await model.select(run: id) }
+            })
+    }
+
+    // MARK: Result
+
+    private var resultSection: some View {
+        Section {
+            if let findings = model.lastFindings {
+                Text("\(findings.count) finding\(findings.count == 1 ? "" : "s")")
+                    .font(.headline)
+                    .accessibilityIdentifier("playground.findingCount")
+                if model.lastDroppedCount > 0 {
+                    Text("\(model.lastDroppedCount) dropped (could not be read)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(findings) { finding in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Image(systemName: finding.severity.systemImage)
+                                .foregroundStyle(finding.severity.color)
+                            Text(finding.component).font(.subheadline.weight(.semibold))
+                        }
+                        Text("Measured: \(finding.measuredValue ?? "\u{2014}")").font(.footnote)
+                        Text(finding.customerSummary).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            DisclosureGroup("Last request / response") {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let call = model.lastCall {
+                        Text("\(call.method) \(call.path)").font(.footnote.monospaced().weight(.semibold))
+                        Text("Status \(call.statusCode) \u{00B7} \(call.durationText)").font(.footnote)
+                        codeBlock("Headers", call.headers)
+                        codeBlock("Request body", call.requestBody)
+                    } else {
+                        Text("No request was recorded for this revision.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let raw = model.lastRawResponse { codeBlock("Response", raw) }
+                }
+            }
+            .accessibilityIdentifier("playground.lastCall")
+        } header: {
+            Text("Last Pass 1 result" + (model.lastRevision.map { " (r\($0))" } ?? ""))
+        }
+    }
+
+    private func codeBlock(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ScrollView(.horizontal) {
+                Text(text).font(.caption2.monospaced()).textSelection(.enabled)
+            }
+        }
+    }
+}

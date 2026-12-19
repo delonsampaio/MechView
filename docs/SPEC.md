@@ -194,7 +194,7 @@ The client sorts again with `FindingSorter` (deterministic; ties break by `times
 - **Home:** list of runs (date, finding count, worst severity) + "New inspection" (PhotosPicker; camera capture optional/secondary).
 - **Processing:** stage progress, retry button on failure, works offline until upload.
 - **Report:** header summary (counts by severity), cards in sorted order: severity color band, component, measured value, customer summary, annotated frame, tech transcript in a disclosure.
-- **Prompt Playground (hidden: long-press the Home title):** edit system instruction, model ID ("List models" button), `fps`, thinking mode (valid options change with the model), optional temperature, optional `mediaResolution`, Pass 2 concurrency; "Re-run Pass 1" on the cached upload (re-upload only if expired); show raw request/response and timings; "Reset to default". Overrides persist in `UserDefaults`.
+- **Prompt Playground (hidden: long-press the Home title):** edit system instruction, model ID ("List models" button), `fps`, thinking mode (valid options change with the model), optional temperature, optional `mediaResolution`, Pass 2 concurrency; "Re-run Pass 1" on the cached upload (re-upload only if expired); show raw request/response and timings (the request is read from `r<N>/pass1.call.json`, the redacted call log Pass 1 writes next to `pass1.json`; the response is `rawResponse` in `pass1.json`); "Reset to default". Overrides persist in `UserDefaults`.
 
 ## 11. Secrets
 `Secrets.xcconfig` (gitignored, in `.aiexclude`) defines `GEMINI_API_KEY`; Info.plist reads it as a build setting. `Secrets.example.xcconfig` is committed with a placeholder. Never log the key; redact it from the Playground's raw-request view.

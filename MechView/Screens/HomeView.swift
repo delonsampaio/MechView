@@ -6,7 +6,7 @@ struct HomeView: View {
     @State var model: HomeViewModel
     /// Pushes a screen on the root stack.
     let navigate: (Route) -> Void
-    /// Task 14 wires the hidden Prompt Playground here.
+    /// Opens the hidden Prompt Playground (long press on the title).
     var onOpenPlayground: () -> Void = {}
 
     @State private var pickerItem: PhotosPickerItem?

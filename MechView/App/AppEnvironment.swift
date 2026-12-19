@@ -45,6 +45,10 @@ final class AppEnvironment {
     let store: FileInspectionStore
     let pipeline: any PipelineControlling
     let configProvider: any RunConfigProviding
+    /// Where the Prompt Playground keeps its settings. On a real launch it is also `configProvider`.
+    let playgroundConfig: PlaygroundConfigStore
+    /// For the Playground's "List models". `nil` in fixture mode.
+    let client: (any GeminiClient)?
     /// `nil` when a usable key was found. Never contains the key.
     let keyProblem: String?
 
@@ -52,7 +56,8 @@ final class AppEnvironment {
     init(
         rootDirectory: URL? = nil,
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
-        configProvider: any RunConfigProviding = DefaultRunConfigProvider()
+        playgroundConfig: PlaygroundConfigStore = PlaygroundConfigStore(),
+        configProvider: (any RunConfigProviding)? = nil
     ) {
         let root = rootDirectory ?? URL.documentsDirectory.appendingPathComponent("Inspections", isDirectory: true)
         let store = FileInspectionStore(root: root)
@@ -71,7 +76,9 @@ final class AppEnvironment {
         let service = GeminiVideoService(client: client, store: store, now: { Date() })
 
         self.store = store
-        self.configProvider = configProvider
+        self.configProvider = configProvider ?? playgroundConfig
+        self.playgroundConfig = playgroundConfig
+        self.client = client
         self.keyProblem = problem
         self.pipeline = ReportPipeline(
             store: store,
@@ -96,11 +103,14 @@ final class AppEnvironment {
         store: FileInspectionStore,
         pipeline: any PipelineControlling,
         configProvider: any RunConfigProviding,
+        playgroundConfig: PlaygroundConfigStore,
         keyProblem: String?
     ) {
         self.store = store
         self.pipeline = pipeline
         self.configProvider = configProvider
+        self.playgroundConfig = playgroundConfig
+        self.client = nil
         self.keyProblem = keyProblem
     }
     #endif

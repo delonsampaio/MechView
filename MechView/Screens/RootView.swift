@@ -6,6 +6,7 @@ struct RootView: View {
 
     @State private var path: [Route] = []
     @State private var home: HomeViewModel
+    @State private var showsPlayground = false
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -18,10 +19,19 @@ struct RootView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            HomeView(model: home, navigate: { path.append($0) })
+            HomeView(model: home, navigate: { path.append($0) }, onOpenPlayground: { showsPlayground = true })
                 .navigationDestination(for: Route.self) { route in
                     destination(for: route)
                 }
+        }
+        .sheet(isPresented: $showsPlayground) {
+            PlaygroundView(
+                model: PlaygroundViewModel(
+                    store: environment.store,
+                    pipeline: environment.pipeline,
+                    client: environment.client,
+                    configStore: environment.playgroundConfig),
+                onDone: { showsPlayground = false })
         }
     }
 

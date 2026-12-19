@@ -39,10 +39,15 @@ extension AppEnvironment {
         let root = URL.temporaryDirectory.appendingPathComponent("MechViewUITestFixture", isDirectory: true)
         try? FileManager.default.removeItem(at: root)
         let store = FileInspectionStore(root: root)
+        // A throwaway suite, so a UI test never reads or writes the real saved settings.
+        let playgroundConfig = PlaygroundConfigStore(
+            defaults: UserDefaults(suiteName: "mechview.uitest.playground") ?? .standard)
+        playgroundConfig.reset()
         self.init(
             store: store,
             pipeline: FixturePipeline(store: store, fixture: fixture),
             configProvider: DefaultRunConfigProvider(),
+            playgroundConfig: playgroundConfig,
             keyProblem: nil)
     }
 }
@@ -196,11 +201,36 @@ enum FixtureBuilder {
             try await store.write(annotated, .annotated(state.revision, finding.id), run: state.id)
         }
         try await store.write(JSONEncoder().encode(report), .report(state.revision), run: state.id)
+        // What the Prompt Playground shows for this run: the Pass 1 result and its masked request.
+        try await store.write(pass1JSON(findings), .pass1(state.revision), run: state.id)
+        try await store.write(callLogJSON, .pass1Call(state.revision), run: state.id)
         var saved = state
         saved.findingCount = report.findings.count
         saved.worstSeverity = report.findings.first?.finding.severity
         try await store.save(saved)
         return report
+    }
+
+    // MARK: Pass 1 files
+
+    private static func pass1JSON(_ findings: [Finding]) throws -> Data {
+        struct File: Encodable {
+            var rawResponse: String
+            var findings: [Finding]
+            var dropped: [DroppedFinding]
+        }
+        return try JSONEncoder().encode(File(rawResponse: #"{"findings":[]}"#, findings: findings, dropped: []))
+    }
+
+    private static var callLogJSON: Data {
+        get throws {
+            let body = #"{"contents":[{"parts":[{"fileData":{"fileUri":"https://example.test/files/abc"}}]}]}"#
+            let log = CallLog(
+                method: "POST", path: "/v1beta/models/gemini-4-hydrogen:generateContent",
+                redactedHeaders: ["x-goog-api-key": "***", "content-type": "application/json"],
+                requestBody: Data(body.utf8), statusCode: 200, durationSeconds: 14.2)
+            return try JSONEncoder().encode(log)
+        }
     }
 
     // MARK: Findings

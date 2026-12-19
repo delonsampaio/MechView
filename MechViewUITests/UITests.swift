@@ -11,6 +11,35 @@ final class UITests: XCTestCase {
 
     // MARK: Tests
 
+    func testPlaygroundOpensOnLongPressOfHomeTitle() {
+        let app = launch(fixture: "report-mixed")
+        let title = app.descendants(matching: .any).matching(identifier: "home.title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "The Home title should be on screen")
+        title.press(forDuration: 1.5)
+
+        let playground = app.descendants(matching: .any).matching(identifier: "playground.root").firstMatch
+        XCTAssertTrue(playground.waitForExistence(timeout: 10), "A long press on the title opens the Playground")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "playground.instruction").firstMatch
+                .waitForExistence(timeout: 5),
+            "The system instruction editor is shown")
+        capture("playground-top")
+
+        let rerun = app.descendants(matching: .any).matching(identifier: "playground.rerun").firstMatch
+        scrollUntil(app, rerun.exists)
+        XCTAssertTrue(rerun.exists, "Re-run Pass 1 is offered")
+
+        let findings = app.descendants(matching: .any).matching(identifier: "playground.findingCount").firstMatch
+        scrollUntil(app, findings.exists && findings.isHittable)
+        XCTAssertTrue(findings.exists, "The fixture run's last Pass 1 result is shown")
+        capture("playground-result")
+
+        app.buttons["playground.done"].tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch.waitForExistence(timeout: 5),
+            "Done returns to Home")
+    }
+
     func testHomeListShowsFixtureRun() {
         let app = launch(fixture: "report-mixed")
         let row = app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch
