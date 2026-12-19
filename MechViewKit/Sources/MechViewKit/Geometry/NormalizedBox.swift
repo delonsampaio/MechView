@@ -23,6 +23,9 @@ public struct NormalizedBox: Sendable, Equatable {
         self.xmax = xmax
     }
 
+    /// `[ymin, xmin, ymax, xmax]`, the inverse of `init(array:)`.
+    public var array: [Int] { [ymin, xmin, ymax, xmax] }
+
     /// The box in pixels of an image of the given size.
     public func pixelRect(in size: CGSize) -> CGRect {
         let scaleX = size.width / 1000

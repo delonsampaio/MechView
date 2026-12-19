@@ -4,10 +4,17 @@ import Foundation
 public struct ReportFinding: Codable, Sendable, Equatable {
     public var finding: Finding
     public var hasArrow: Bool
+    /// The located box from Pass 2, `[ymin, xmin, ymax, xmax]` in 0...1000 (same convention as `Pass2Result`).
+    /// Nil when there is none, and then not encoded.
+    public var box2d: [Int]?
+    /// The timestamp of the frame the box belongs to (`frames/<id>.jpg`). Nil for reports written before this field existed.
+    public var usedTimestamp: Double?
 
-    public init(finding: Finding, hasArrow: Bool) {
+    public init(finding: Finding, hasArrow: Bool, box2d: [Int]? = nil, usedTimestamp: Double? = nil) {
         self.finding = finding
         self.hasArrow = hasArrow
+        self.box2d = box2d
+        self.usedTimestamp = usedTimestamp
     }
 }
 
@@ -18,19 +25,23 @@ public struct InspectionReport: Codable, Sendable {
     public var createdAt: Date
     public var modelID: String
     public var findings: [ReportFinding]
+    /// Enterprise scoping (SPEC section 15). Nil means local, single device. Not populated in M1.
+    public var scope: InspectionScope?
 
     public init(
         schemaVersion: Int = 1,
         runID: UUID,
         createdAt: Date,
         modelID: String,
-        findings: [ReportFinding]
+        findings: [ReportFinding],
+        scope: InspectionScope? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.runID = runID
         self.createdAt = createdAt
         self.modelID = modelID
         self.findings = findings
+        self.scope = scope
     }
 }
 
@@ -46,9 +57,15 @@ extension InspectionReport {
         findings: [Finding],
         outcomes: [Pass2Outcome]
     ) -> InspectionReport {
-        let boxes = Dictionary(outcomes.map { ($0.findingID, $0.box) }, uniquingKeysWith: { first, _ in first })
-        let entries = FindingSorter.sorted(findings).map { finding in
-            ReportFinding(finding: finding, hasArrow: (boxes[finding.id] ?? nil) != nil)
+        let byID = Dictionary(outcomes.map { ($0.findingID, $0) }, uniquingKeysWith: { first, _ in first })
+        let entries = FindingSorter.sorted(findings).map { finding -> ReportFinding in
+            guard let outcome = byID[finding.id] else { return ReportFinding(finding: finding, hasArrow: false) }
+            return ReportFinding(
+                finding: finding,
+                hasArrow: outcome.box != nil,
+                box2d: outcome.box?.array,
+                usedTimestamp: outcome.usedTimestamp
+            )
         }
         return InspectionReport(runID: runID, createdAt: createdAt, modelID: modelID, findings: entries)
     }
