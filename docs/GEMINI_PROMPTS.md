@@ -320,3 +320,37 @@ Review the PLAN (not code, none exists yet). Findings ordered by severity, each 
 
 Mark any claim about Apple or NHTSA behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or later-milestone features as tasks. Keep the answer under 800 words.
 ```
+
+---
+
+## Prompt 11 — UX and wording review of every user-facing message and screen [FOR VS CODE GEMINI]
+**Model: Neon** (routine UI and copy review). Run after the recall fix (branch m2-recalls-direct-first) is merged or at least pushed, so the final wording is reviewed.
+
+```
+Act as a read-only UX and copy reviewer. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md (product: a video scribe for independent auto mechanics; the mechanic is the expert, the app never diagnoses).
+
+Review EVERY user-facing string and screen of the app for a mechanic with no tech background. Strings live in these files:
+@MechView/Screens/HomeView.swift
+@MechView/Screens/ProcessingView.swift
+@MechView/Screens/ReportView.swift
+@MechView/Screens/RootView.swift
+@MechView/Screens/RunViewModels.swift
+@MechView/Screens/VehicleSheet.swift
+@MechView/Screens/VehicleViewModel.swift
+@MechView/Screens/SeverityStyle.swift
+@MechView/Screens/PlaygroundView.swift (hidden developer tool: lower priority)
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiError.swift
+@MechViewKit/Sources/MechViewKit/Vehicle/NHTSAVehicleProvider.swift (VehicleLookupError text)
+Screenshots of the screens (made from test fixtures, no real customer data) are in @docs/screens/ : Home list, report top, empty report, failed run, partial run, missing-key banner, vehicle sheet (decoded card) and vehicle sheet (recalls).
+
+Check and report findings ordered by severity (confusing or misleading first), each citing file and line or screenshot name, with a suggested replacement text:
+1. Plain language: anything a mechanic would not understand (jargon such as "pipeline", "revision", "stage", "unverified decode", "model-level", "catalog"), anything too long to read on a phone.
+2. Tone: nothing alarmist or blaming, nothing that makes the app sound like it is diagnosing the car; customer-facing report text must stay calm and factual.
+3. Every error or empty state says what happened and what to do next (retry, check connection, type the VIN, open nhtsa.gov/recalls). Flag dead ends.
+4. Consistency: the same thing is called the same everywhere (Urgent / Monitor / Good versus Red / Yellow / Green, Retry versus Try again, VIN versus Vehicle ID, "not checked" versus "couldn't be checked", recall wording).
+5. Honesty about limits: recalls are model-level, not specific to the vehicle; NHTSA gives the same empty reply for a model with no recalls and for a name it does not recognize; a decode with an error code is unverified. Is the wording accurate AND not frightening? Does it risk a customer reading "No recalls listed" as "this car has no recalls"?
+6. Accessibility of the text: labels that make sense to VoiceOver (the VIN is spelled out), text that will wrap at the largest Dynamic Type sizes, and contrast of the severity colours and the Do Not Drive badge (judge from the screenshots).
+7. Layout problems visible in the screenshots (spacing, truncation, hierarchy, tap-target size, the order of information on the vehicle sheet).
+
+Do not suggest new features or later-milestone work; do not suggest changing behaviour, only wording, ordering and layout. Mark anything about Apple accessibility or HIG behaviour that you could not confirm in official docs as "unverified". Keep the answer under 900 words.
+```
