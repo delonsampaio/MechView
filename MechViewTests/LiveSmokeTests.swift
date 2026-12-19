@@ -13,8 +13,24 @@ private struct PassThroughAnnotator: Annotating {
 ///   `TEST_RUNNER_MECHVIEW_LIVE_CLIP=/path/clip.mov` so it reaches the test process.
 /// - a real `GEMINI_API_KEY` in the built app's Info.plist (from the gitignored `Secrets.xcconfig`).
 /// Prints only stage names, counts and timings: never the key, URLs or request headers.
+///
+/// Optional `MECHVIEW_LIVE_KEEP_DIR` (xcodebuild: `TEST_RUNNER_MECHVIEW_LIVE_KEEP_DIR=/some/dir`): the
+/// finished run folder is copied into that directory (same folder name) before the temp folder is
+/// deleted, and the test also prints each finding's report fields and each Pass 2 box. Any printed
+/// string containing the API key has it replaced with `***`.
 enum LiveSmoke {
     static let clipVariable = "MECHVIEW_LIVE_CLIP"
+    static let keepDirVariable = "MECHVIEW_LIVE_KEEP_DIR"
+
+    static var keepDir: URL? {
+        let value = ProcessInfo.processInfo.environment[keepDirVariable]
+        return (value?.isEmpty == false) ? URL(fileURLWithPath: value!, isDirectory: true) : nil
+    }
+
+    /// Masks the key in anything about to be printed.
+    static func scrub(_ text: String, key: String) -> String {
+        key.isEmpty ? text : text.replacingOccurrences(of: key, with: Redactor.mask)
+    }
 
     static var clipPath: String? {
         let value = ProcessInfo.processInfo.environment[clipVariable]
@@ -80,5 +96,33 @@ struct LiveSmokeTests {
         let arrows = report.findings.filter(\.hasArrow).count
         print("LIVE findings: \(report.findings.count), with arrow: \(arrows)")
         print("LIVE total: \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+
+        if let keepDir = LiveSmoke.keepDir {
+            // Runs after `state` is read, so `state.revision` is the finished revision.
+            let runFolder = store.url(for: .compressed, run: run).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: keepDir, withIntermediateDirectories: true)
+            let kept = keepDir.appendingPathComponent(runFolder.lastPathComponent, isDirectory: true)
+            try? FileManager.default.removeItem(at: kept)
+            try FileManager.default.copyItem(at: runFolder, to: kept)
+            print("LIVE kept run folder: \(kept.lastPathComponent)")
+
+            func line(_ text: String) { print(LiveSmoke.scrub(text, key: key)) }
+            for entry in report.findings {
+                let f = entry.finding
+                line("LIVE finding \(f.id): component=\(f.component) severity=\(f.severity.rawValue) "
+                    + "category=\(f.category.rawValue) t=\(f.timestampSeconds) "
+                    + "measured=\(f.measuredValue ?? "-") hasArrow=\(entry.hasArrow)")
+                line("LIVE   summary: \(f.customerSummary)")
+                let file = store.url(for: .pass2(state.revision, f.id), run: run)
+                if let data = try? Data(contentsOf: file),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let used = (json["usedTimestamp"] as? Double).map { String($0) } ?? "?"
+                    let box = (json["box_2d"] as? [Int]).map { "\($0)" } ?? "none"
+                    line("LIVE   pass2 \(f.id): usedTimestamp=\(used) box_2d=\(box)")
+                } else {
+                    line("LIVE   pass2 \(f.id): no result file")
+                }
+            }
+        }
     }
 }
