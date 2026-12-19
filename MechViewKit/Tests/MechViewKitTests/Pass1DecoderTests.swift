@@ -149,6 +149,38 @@ struct Pass1DecoderTests {
         #expect(result.dropped.map(\.index) == [1])
     }
 
+    @Test(arguments: [#""not an object""#, "42", "true", #"["a", "b"]"#, "{}"])
+    func anyNonFindingElementIsDroppedAndTheRestKept(element: String) throws {
+        let json = #"{"findings": [\#(findingJSON(id: "a")), \#(element), \#(findingJSON(id: "c"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a", "c"])
+        #expect(result.dropped.map(\.index) == [1])
+        #expect(!result.dropped[0].reason.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("timestamp_seconds", #""timestamp_seconds": "14.5","#),
+        ("dtc_codes", #""dtc_codes": "P0420","#),
+        ("severity", #""severity": 1,"#),
+        ("customer_summary", #""customer_summary": ["x"],"#),
+    ])
+    func otherWrongTypedFieldsDropOnlyThatElement(key: String, line: String) throws {
+        let bad = findingJSON(replacing: key, with: line)
+        let json = #"{"findings": [\#(findingJSON(id: "a")), \#(bad)]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a"], "\(key)")
+        #expect(result.dropped.map(\.index) == [1], "\(key)")
+    }
+
+    @Test(arguments: ["severity", "category", "timestamp_seconds", "tech_transcript", "customer_summary", "visual_target_hint"])
+    func eachMissingRequiredFieldDropsOnlyThatElement(key: String) throws {
+        let bad = findingJSON(replacing: key, with: nil)
+        let json = #"{"findings": [\#(bad), \#(findingJSON(id: "b"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["b"], "\(key)")
+        #expect(result.dropped.map(\.index) == [0], "\(key)")
+    }
+
     @Test func droppedFindingAndDecodingAreEquatableAndCodable() throws {
         let decoding = Pass1Decoding(
             findings: [Finding(
