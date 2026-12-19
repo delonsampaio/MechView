@@ -1,0 +1,12 @@
+# Files Gemini Code Assist must never read or index
+Secrets.xcconfig
+*.env
+TestVideos/
+*.mov
+*.mp4
+*.m4v
+DerivedData/
+build/
+.build/
+xcuserdata/
+*.xcuserstate

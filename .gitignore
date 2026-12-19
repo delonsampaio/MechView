@@ -1,0 +1,24 @@
+# Secrets — never commit
+Secrets.xcconfig
+*.env
+
+# Test footage (personal videos, may contain plates/VINs)
+TestVideos/
+*.mov
+*.mp4
+*.m4v
+
+# Xcode / SwiftPM
+build/
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+
+# macOS
+.DS_Store
+
+# Tooling scratch
+.superpowers/

@@ -1,0 +1,94 @@
+# Gemini Prompts
+
+Ready-to-paste prompts. Run them, then drop the notes into `docs/GEMINI_FEEDBACK.md`.
+
+---
+
+## Gate 2 — Prompt 1 `[FOR VS CODE GEMINI]` — API, model and domain verification (research)
+
+Run in Agent Mode. It must not edit any file. Needs web access; if Gemini says it can't browse, treat every answer as unverified.
+
+```
+Read @GEMINI.md and follow its rules (read-only, stay inside this folder). This is a research task. Context: @docs/SPEC.md sections 6, 7, 8 and 13 describe a native iOS app (Swift 6, URLSession, no SDKs) that sends a narrated car-inspection video to the Gemini API over REST, gets structured JSON back, then sends single still frames to get bounding boxes. I need you to verify the facts below against OFFICIAL Google documentation (ai.google.dev, Google AI Studio terms). If you cannot browse the web in this session, say so first and mark every answer "unverified (from memory)". For every item give: the answer, the exact doc URL, and "verified" or "could not verify". Do not guess; if docs conflict or are unclear, say so. Today's date matters, so prefer the newest docs.
+
+A. Models and thinking
+1. Which Gemini models are currently available on the FREE tier of the Gemini Developer API (AI Studio key) and support video input, image input, structured JSON output, and bounding-box (box_2d) detection? Give exact model ID strings.
+2. Does a model ID "gemini-4-hydrogen" exist? If so, what is it and its status (preview/GA)? 
+3. Thinking configuration: when do I use thinkingLevel vs thinkingBudget? Is it true that passing thinkingBudget to a Gemini 4 model returns 400 INVALID_ARGUMENT? Show the exact REST JSON for generationConfig.thinkingConfig for each model family.
+
+B. Video input
+4. videoMetadata.fps: exact placement in the REST request (which object contains it, alongside fileData?), valid range, default, and any restrictions (e.g., only in static processing mode).
+5. Timestamp accuracy: what timestamp format does the model read/produce (MM:SS?), and how accurate are sub-second timestamps at 1 FPS vs 2 FPS? Any recommended prompting to get reliable "seconds from start" values?
+6. Is there a mediaResolution (or similar) setting for video, and what are the token costs per second of video at default vs low resolution?
+7. Prompt part ordering rules: for a single video, should the text part come after the video part? For a single image, what is the documented order (text before or after the image)?
+
+C. Files API
+8. Exact REST sequence for a resumable upload of an .mp4 (URL, headers such as X-Goog-Upload-Protocol, X-Goog-Upload-Command, X-Goog-Upload-Header-Content-Length / Content-Type), how to read the returned file URI, and how to poll until state is ACTIVE.
+9. Retention: confirm files expire after 48 hours. Max file size, total storage, and per-project limits on the free tier.
+10. When must I use the Files API rather than inline_data (the 20 MB request limit)? 
+
+D. Structured output and box_2d
+11. REST field names for JSON-mode output with a schema: responseMimeType plus responseSchema vs responseJsonSchema — which is current, and which schema subset is supported (enums, nullable, arrays, minItems)?
+12. Confirm the box_2d convention: integers normalized 0–1000 in [ymin, xmin, ymax, xmax] order. Does it work together with structured JSON output? What is the best prompt wording to get a box for a described part in a single image, and how should "not found" be signalled?
+13. Image input: max inline size, recommended resolution, and token cost of a ~1600 px JPEG.
+
+E. Free tier
+14. Current free-tier rate limits (RPM, TPM, requests per day) for the models in item 1.
+15. Free-tier data-use terms: is prompt/video content used to improve Google products or reviewed by humans on the free tier, and how does that differ on the paid tier? (We will only use our own test videos for now but need to know the migration impact.)
+
+F. Apple side (iOS 18+)
+16. Confirm AVAssetImageGenerator's async image(at:) (returns image and actualTime) and images(for:) availability, and that requestedTimeToleranceBefore/After = .zero plus appliesPreferredTrackTransform = true is the correct recipe for exact, correctly oriented frames from portrait iPhone video.
+17. Confirm AVAssetExportPreset1280x720 preserves portrait orientation (output is 720x1280 display size) and note any pitfalls (e.g., needing export session's async export APIs on iOS 18).
+
+G. Shop-floor sanity check (advisory only — the thresholds are set by the product owner)
+Our default inspection thresholds are: brake pads green > 5 mm, yellow 3–5 mm, red < 3 mm; tire tread green > 5/32", yellow 3/32"–5/32", red < 3/32"; battery voltage green > 12.4 V, yellow 12.0–12.4 V, red < 12.0 V. Compare them to common industry digital-vehicle-inspection conventions (cite sources) and flag anything a working mechanic would call wrong or unusual, including the note that battery voltage depends on resting vs. running state.
+
+H. Tools hook (informs a future milestone only; nothing will be built now)
+18. REST shape of the generateContent "tools" array for (a) file_search with a FileSearchStore ID and (b) google_search grounding. Which models support each? Can they be combined with video input and with structured JSON output (responseMimeType application/json plus a schema) in the same request? Any restriction I should keep in mind when designing an optional, default-empty "tools" field in my request model?
+
+Finish with a short list titled "Things that would break my plan" for anything above that contradicts my assumptions.
+```
+
+---
+
+## Gate 2 — Prompt 2 `[FOR VS CODE GEMINI]` — spec and roadmap review
+
+Use Agent Mode. Do not edit any file.
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the project specification in @docs/SPEC.md against @docs/ROADMAP.md and @CLAUDE.md.
+
+Check, and report findings ordered by severity (must-fix vs suggestion), citing the section number for each:
+1. Contradictions or gaps between SPEC.md, ROADMAP.md and CLAUDE.md.
+2. The ReportPipeline design in SPEC.md section 5.2: any stage that is not truly resumable or idempotent, any failure mode that could lose the user's recording or re-upload the video unnecessarily.
+3. Swift 6 strict-concurrency risks in the architecture described in section 5 (what should be an actor, what must be Sendable, what belongs on the main actor).
+4. The arrow-placement algorithm in section 9: edge cases that would make an arrow cover the defect, fall outside the image, or point the wrong way (tiny boxes, boxes at the image edge, boxes covering most of the frame, portrait vs landscape).
+5. The Pass 1 default system instruction in section 8: ambiguity, threshold boundary cases, anything that could make the model invent findings, and anything that conflicts with the schema in section 7.
+6. The Pass 2 flow in section 6.4: whether the drift fallback (t, t+1 s, t-1 s) is sensible, and any cheaper or more reliable alternative.
+7. The testing plan in section 12: important cases it misses, and whether the 4-clip validation matrix is enough for a proof of concept.
+8. Anything in Milestone 1 that would make Milestone 2 (VIN decode, recalls, DTC dictionary, PDF export), Milestone 3 (Firebase, shop accounts, paid Gemini tier) or Milestone 4 (bulk reference grounding with Gemini File Search; only an optional default-empty "tools" request hook is planned in M1) harder to add later.
+
+Mark any claim about Google APIs as "unverified" unless you confirmed it in official docs. Do not suggest third-party SDKs. Keep the answer under 600 words.
+```
+
+---
+
+## Gate 3 — Prompt 3 `[FOR VS CODE GEMINI]` — implementation plan review
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Carbon.
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the implementation plan @docs/superpowers/plans/2026-12-18-mechview-m1.md against the specification @docs/SPEC.md and the rules in @CLAUDE.md. Nothing has been built yet; this is the last check before coding starts.
+
+Report findings ordered by severity (must-fix vs suggestion), citing the task number for each:
+1. Spec coverage: any requirement in SPEC.md sections 5-12 that no task implements or tests.
+2. Interface consistency: any type, function or property that a task consumes but no earlier task produces, a name or signature that differs between tasks, or a task that depends on a later task.
+3. Testability on macOS: anything placed in MechViewKit that would need UIKit, AVFoundation or the simulator, and any test that could not actually fail (so proves nothing).
+4. Swift 6 strict concurrency: problems in the proposed signatures (actors, Sendable protocols and closures, AsyncStream use, the Pass 2 concurrency limiter, UserDefaults access).
+5. Step quality: steps that are ambiguous, steps that hide several actions, or tasks too large to review in one sitting.
+6. Ordering and risk: the hand-written .xcodeproj in Task 5, simulator-based tests in Tasks 10-14, and the live run in Task 15. Anything that should move earlier or later.
+7. The "Review Focus" list in the plan: are those the five failure modes most likely to hurt a real user of this app? Name anything more likely that is missing.
+8. Gemini API details used in the plan (headers, envelopes, thinking config, part order, retry rules) that conflict with SPEC.md or look wrong. Mark anything you could not confirm in official docs as "unverified".
+
+Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
+```

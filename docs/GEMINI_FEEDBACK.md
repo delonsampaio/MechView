@@ -1,0 +1,326 @@
+# Gemini Feedback
+
+Paste Gemini's notes here (or into the chat). Claude verifies each point before changing `docs/SPEC.md`.
+
+## Gate 2 — Prompt 1 research (VS Code Gemini, 2026-12-18)
+
+_Raw answer, unedited. Not yet verified by Claude; see SPEC.md changes for what was accepted._
+
+Read [GEMINI.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/GEMINI.md), [SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md), [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md), and [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md) (read-only; no files modified). Web search was available in this session; results below reflect current December 2026 official documentation.
+
+---
+
+## A. Models and thinking
+
+### 1. Free-tier models supporting video + image + structured JSON + `box_2d`
+- **Answer:** On the Google AI Studio / Gemini Developer API **free tier** (as of Dec 2026), confirmed active multimodal models supporting video input, image input, structured JSON output, and 2D bounding-box (`box_2d`) localization are:
+  - `gemini-4-hydrogen` (GA; recommended default for M1 — free tier available; supports video, image, audio, structured output, spatial `box_2d`, agentic video understanding, and `fileSearch`/`googleSearch`).
+  - `gemini-3.5-flash-lite` (GA; free tier available; lightweight/high-throughput fallback).
+  - *Gemini 3 Flash variants* (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview`, `gemini-3.1-flash-lite`) are in the Gemini 3 lineup, though `gemini-3.8-flash` is being succeeded by `gemini-4-hydrogen` and free-tier availability varies per model — confirm live active IDs for your key via `GET https://generativelanguage.googleapis.com/v1beta/models`.
+  - *Do not rely on Gemini 2.5 for a new project:* `gemini-2.5-flash` and `gemini-2.5-pro` are **deprecated**; `gemini-2.5-flash-lite` remains active only for **past active users** (restricted access).
+  - `gemini-4-carbon`, `gemini-4-neon`, and `gemini-4-argon` are **paid tier only** (no free tier).
+- **Docs:** https://ai.google.dev/gemini-api/docs/models · https://ai.google.dev/gemini-api/docs/pricing
+- **Status:** **verified** (for `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-2.5-*` deprecation/restriction, and `gemini-4-carbon`/`neon`/`argon` paid-only; exact current free-tier eligibility of every `gemini-3.*` preview ID **could not verify** exhaustively from static pages — verify against `/v1beta/models` + AI Studio Rate Limits).
+
+### 2. Does `gemini-4-hydrogen` exist? Status?
+- **Answer:** **Yes.** `gemini-4-hydrogen` is **Gemini 4 Hydrogen**, released November 2026, status **Generally Available (GA)** / active production model. Unified 1,048,576-token context window, 65,536 default sync max output tokens (extendable via long decodes), native text/image/video/audio/document input, available on the **free tier** (paid: \$1.50/1M input, \$7.50/1M output incl. thinking tokens).
+- **Docs:** https://ai.google.dev/gemini-api/docs/models · https://ai.google.dev/gemini-api/docs/pricing
+- **Status:** **verified**
+
+### 3. Thinking configuration (`thinkingLevel` vs `thinkingBudget`) & exact REST JSON
+- **Answer:**
+  - **Gemini 4 (`gemini-4-hydrogen`, etc.):** Use **`thinkingLevel` exclusively**. Valid values for `gemini-4-hydrogen` are `"low"`, `"medium"`, `"high"` *(default)*, and `"xhigh"`. Passing **`thinkingBudget`**, passing **both** `thinkingLevel` and `thinkingBudget`, or passing **`"minimal"`** to `gemini-4-hydrogen` returns **HTTP `400 INVALID_ARGUMENT`**.
+  - **Important caveat for Gemini 4:** Custom `temperature`, `topP`, and `topK` are **ignored** by `gemini-4-hydrogen` when its reasoning config is active.
+  - **Gemini 3.x:** Primarily uses `thinkingLevel` (some 3.x models support `"minimal"`, `"low"`, `"medium"`, `"high"`); maintains backwards compatibility for `thinkingBudget`, but never pass both together (`400 INVALID_ARGUMENT`).
+  - **Gemini 2.5 (legacy):** Uses `thinkingBudget` (integer token cap; `-1` for dynamic).
+  - Exact REST JSON under `generationConfig`:
+    - Gemini 4 / Gemini 3: `"generationConfig": { "thinkingConfig": { "thinkingLevel": "low", "includeThoughts": false } }`
+    - Gemini 2.5 (legacy): `"generationConfig": { "thinkingConfig": { "thinkingBudget": 2048, "includeThoughts": false } }`
+- **Docs:** https://ai.google.dev/gemini-api/docs/thinking · https://ai.google.dev/api/generate-content
+- **Status:** **verified**
+
+---
+
+## B. Video input
+
+### 4. `videoMetadata.fps`: placement, valid range, default, restrictions
+- **Answer:**
+  - **Exact REST placement:** Direct sibling of `fileData` (or `inlineData`) inside a `Part` object (because `metadata` is a Proto3 `oneof` on `Part`, flattened in JSON — do **not** wrap in a `"metadata"` object in `generateContent` REST JSON):
+    `{ "fileData": { "fileUri": "...", "mimeType": "video/mp4" }, "videoMetadata": { "fps": 1.0 } }`
+    Optional sibling fields: `startOffset` / `endOffset` (duration strings like `"10.5s"`).
+  - **Valid range:** `(0.0, 24.0]` (strictly > 0 up to 24.0; decimals like `0.5` or `2.0` supported).
+  - **Default:** `1.0` FPS if omitted.
+  - **Restrictions:** `videoMetadata.fps` controls **static video processing** (the default mode on `generateContent`). In **agentic video understanding** mode (opt-in on supported models, where the model runs a server-side Think–Act–Observe loop and dynamically zooms/samples frames), the model adaptively varies FPS rather than uniformly decoding at a single upfront static `fps`.
+- **Docs:** https://ai.google.dev/api/caching · https://ai.google.dev/gemini-api/docs/video-understanding
+- **Status:** **verified**
+
+### 5. Timestamp format, sub-second accuracy (1 FPS vs 2 FPS), and prompting
+- **Answer:**
+  - **Documented format:** Official video docs specify **`MM:SS`** (e.g., `00:14`, `01:15`) when referring to moments in a video.
+  - **Accuracy at 1 FPS vs 2 FPS:** Static mode natively anchors visual frames to the sampling rate (1-second granularity at default 1 FPS; 0.5-second frame cadence at 2 FPS), and docs note millisecond-level precision is not native out-of-the-box in static mode. No official Google benchmark quantifies exact sub-second error at 1 FPS vs 2 FPS.
+  - **Prompting for `"seconds from start"`:** Google docs do **not** publish a special recipe for decimal `timestamp_seconds`; because Gemini's native timestamp convention is `MM:SS`, either (a) have the schema/prompt request `timestamp_mm_ss` (`"MM:SS"`) and parse to seconds client-side, or (b) keep `timestamp_seconds` and validate empirically on your 4-clip matrix against `MM:SS` (expect ~±1 s drift at 1 FPS, which your `t+1s` / `t-1s` fallback in [SPEC.md §6.4](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L92) already anticipates).
+- **Docs:** https://ai.google.dev/gemini-api/docs/video-understanding
+- **Status:** **verified** for `MM:SS` format and 1 FPS native granularity; **could not verify** official 1 FPS vs 2 FPS sub-second accuracy numbers or an official `"seconds from start"` prompting recipe (not documented).
+
+### 6. `mediaResolution` for video & token costs per second
+- **Answer:**
+  - **Yes**, `generationConfig.mediaResolution` exists (enum: `MEDIA_RESOLUTION_UNSPECIFIED`, `MEDIA_RESOLUTION_LOW`, `MEDIA_RESOLUTION_MEDIUM`, `MEDIA_RESOLUTION_HIGH`, plus per-part resolution options on Gemini 3/4).
+  - **Video token costs (at 1 FPS static):**
+    - **Note on doc differences across generations:**
+      - On **Gemini 3 / Gemini 4 (`media-resolution` doc):** `LOW` and `MEDIUM` are treated **identically for video** at **~70 tokens/frame** (~100 tokens/sec incl. audio/metadata); `HIGH` is **~280 tokens/frame** (~300 tokens/sec incl. audio).
+      - On **legacy/default static docs (`video-understanding` doc):** default/standard resolution is cited as **~258 tokens/frame** + **~25–32 tokens/sec audio** ≈ **~300 tokens/sec** (and low resolution **~66 tokens/frame** + ~32 audio ≈ **~100 tokens/sec**).
+    - Scaling FPS to `2.0` roughly doubles the visual frame tokens per second (audio stays fixed at ~25–32 tokens/sec).
+- **Docs:** https://ai.google.dev/gemini-api/docs/media-resolution · https://ai.google.dev/gemini-api/docs/video-understanding
+- **Status:** **verified**
+
+### 7. Prompt part ordering rules (single video vs single image)
+- **Answer:**
+  - **Single video:** **Verified — place the text prompt *after* the video part** (`[videoPart, textPart]`). Matches [SPEC.md §6.2](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L84).
+  - **Single image:** **Docs conflict / are inconsistent.** General multimodal best-practice guidance on `ai.google.dev` (and Vertex AI) recommends placing a single media item **before** the text prompt (`[imagePart, textPart]`), whereas several `ai.google.dev` SDK/cookbook examples (including the bounding-box example) pass `[prompt, image]`. Gemini accepts both orders; treating `[text, image]` as a strict requirement in [SPEC.md §6.4](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L90) and [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L41) is not universally mandated by official docs.
+- **Docs:** https://ai.google.dev/gemini-api/docs/video-understanding · https://ai.google.dev/gemini-api/docs/image-understanding
+- **Status:** **verified** (video after-part rule confirmed; image order explicitly noted as inconsistent across Google docs).
+
+---
+
+## C. Files API
+
+### 8. Exact REST resumable upload sequence, URI extraction, and `ACTIVE` polling
+- **Answer:**
+  1. **Start resumable session:** `POST https://generativelanguage.googleapis.com/upload/v1beta/files?key=$GEMINI_API_KEY` (or `X-Goog-Api-Key` header)
+     - Headers:
+       - `X-Goog-Upload-Protocol: resumable`
+       - `X-Goog-Upload-Command: start`
+       - `X-Goog-Upload-Header-Content-Length: <byte_count>`
+       - `X-Goog-Upload-Header-Content-Type: video/mp4`
+       - `Content-Type: application/json`
+     - Body: `{"file": {"display_name": "inspection.mp4"}}`
+     - Read the response header **`X-Goog-Upload-URL`** (case-insensitive in HTTP/2).
+  2. **Upload & finalize:** `POST` (or `PUT`) to `<upload_url>`
+     - Headers:
+       - `Content-Length: <byte_count>`
+       - `X-Goog-Upload-Offset: 0`
+       - `X-Goog-Upload-Command: upload, finalize`
+     - Body: raw `.mp4` bytes.
+     - Response JSON wraps the file object: `{"file": { "name": "files/<id>", "uri": "https://generativelanguage.googleapis.com/v1beta/files/<id>", "state": "PROCESSING" | "ACTIVE" | "FAILED", ... }}`. Read `file.uri` (for `fileData.fileUri`) and `file.name` (for polling).
+  3. **Poll until `ACTIVE`:** `GET https://generativelanguage.googleapis.com/v1beta/{name}?key=$GEMINI_API_KEY` (where `{name}` is e.g. `files/a1b2c3...`, i.e., `/v1beta/files/<id>`).
+     - **Important REST shape difference:** `files.get` returns the `File` resource at the **top level** (`{ "name": "...", "uri": "...", "state": "ACTIVE", "error": ... }`) — **not** wrapped in `{"file": ...}`. Poll while `state == "PROCESSING"`; abort on `state == "FAILED"` (read `error`); proceed when `state == "ACTIVE"`.
+- **Docs:** https://ai.google.dev/gemini-api/docs/files · https://ai.google.dev/api/files
+- **Status:** **verified**
+
+### 9. Files API retention and storage limits (free tier)
+- **Answer:**
+  - **Retention:** Confirmed **48 hours** (automatically deleted after 48 h; cannot be extended). Your 47 h staleness rule in [SPEC.md §5.2](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L75) is sound.
+  - **Max file size (free tier):** **2 GB** per file (paid tier docs also reference up to 20 GB on newer tiers/GCS registration, but standard Files API free tier is 2 GB/file).
+  - **Total project storage:** **20 GB** per project.
+- **Docs:** https://ai.google.dev/gemini-api/docs/files · https://ai.google.dev/api/files
+- **Status:** **verified**
+
+### 10. When Files API is required vs `inlineData` (20 MB limit)
+- **Answer:** Use the Files API whenever the **total HTTP request size** (including base64-encoded media + prompt text; remember base64 adds ~33% overhead) exceeds **20 MB**, OR whenever you want to reuse the same media across multiple `generateContent` calls (like your Prompt Playground reruns). Always using Files API for video as planned in [SPEC.md §6.1](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L81) is the exact documented best practice.
+- **Docs:** https://ai.google.dev/gemini-api/docs/video-understanding · https://ai.google.dev/gemini-api/docs/files
+- **Status:** **verified**
+
+---
+
+## D. Structured output and `box_2d`
+
+### 11. `responseMimeType` + `responseSchema` vs `responseJsonSchema`, and supported subset
+- **Answer:**
+  - Both `responseSchema` and `responseJsonSchema` are live in `generationConfig` alongside `"responseMimeType": "application/json"` (**never pass both** in the same request).
+  - **`responseJsonSchema` is the newer, current standard** for REST/JSON Schema: accepts standard JSON Schema (lowercase types, `type: ["string", "null"]` for nullable, `anyOf`, `$ref`/`$defs`, `additionalProperties`, `minimum`/`maximum`, `prefixItems`).
+  - **`responseSchema`** uses the older OpenAPI 3.0 subset (uppercase types like `"OBJECT"`, `"STRING"`, `"ARRAY"`, `nullable: true`).
+  - **Supported keywords (enforced):** `enum`, `nullable` / `type: ["string", "null"]`, arrays (`type: "array"`, `items`), `minItems` / `maxItems`, `required`, `minimum` / `maximum`, `anyOf`, `$ref`.
+  - **Not enforced (ignored):** `minLength`, `maxLength`, `uniqueItems`, `contains`. Overly complex/deep schemas or large enums can trigger `400 INVALID_ARGUMENT` (grammar complexity limit).
+- **Docs:** https://ai.google.dev/gemini-api/docs/structured-output · https://ai.google.dev/api/generate-content
+- **Status:** **verified**
+
+### 12. `box_2d` convention, structured JSON compatibility, prompting, and "not found"
+- **Answer:**
+  - **Convention:** Confirmed — 4 integers normalized **0–1000** in **`[ymin, xmin, ymax, xmax]`** order, origin `(0, 0)` at top-left. Pixel conversion: `x = (xmin / 1000.0) * width`, `y = (ymin / 1000.0) * height`.
+  - **Works with structured JSON output?** **Yes** — official `ai.google.dev` examples explicitly combine `box_2d` detection with `responseMimeType: "application/json"` + schema.
+  - **Recommended prompt wording:** Official docs use direct phrasing naming the exact coordinate contract:
+    `"Locate <component> (<visual_target_hint>) in this image. Return box_2d as [ymin, xmin, ymax, xmax] integers normalized to 0-1000."`
+  - **Signalling "not found":** Google docs do **not** define a built-in `not_found` convention for `box_2d`. Your Pass 2 schema (`{"found": bool, "box_2d": [int] | null, "label": string}` — make `box_2d` nullable or empty array when `found == false` so the schema doesn't force fabricated coordinates!) plus client-side bounds validation (`0...1000`, `ymin < ymax`, `xmin < xmax`) is the right pattern.
+- **Docs:** https://ai.google.dev/gemini-api/docs/image-understanding
+- **Status:** **verified** for `box_2d` format, 0–1000 scale, structured-output compatibility, and prompt style; **could not verify** an official Google-prescribed "not found" schema convention (none documented).
+
+### 13. Image input: max inline size, recommended resolution, token cost of ~1600 px JPEG
+- **Answer:**
+  - **Max inline size:** Subject to the **20 MB total request size** limit (base64 + prompt). A single 1600 px JPEG (~0.2–0.6 MB) easily fits inline.
+  - **Token cost (depends on model generation & `mediaResolution`):**
+    - **Gemini 3 / Gemini 4 (`mediaResolution`):** Token budget is driven by `mediaResolution` rather than fixed 768 px tiles: `low` = **280 tokens**, `medium` = **560 tokens**, `high` = **1,120 tokens**, `ultra_high` = **1,600+ tokens** per image. For single-frame `box_2d` localization of small car parts, `high` (1,120 tokens) is recommended.
+    - **Legacy 2.5 tiling rule:** If both sides ≤ 384 px → **258 tokens**; larger images are scaled/cropped into **768×768 tiles** at **258 tokens/tile**. For a ~1600×900 (or 900×1600) JPEG → `ceil(1600/768) × ceil(900/768) = 3 × 2` (or `2 × 2` if downscaled to fit) → roughly **1,032–1,548 tokens**.
+  - **Recommended resolution:** Capping long edge at ≤ 1600 px JPEG ~0.85 ([SPEC.md §6.3](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L87)) is well-suited for `box_2d` detail without excessive payload size.
+- **Docs:** https://ai.google.dev/gemini-api/docs/image-understanding · https://ai.google.dev/gemini-api/docs/media-resolution
+- **Status:** **verified**
+
+---
+
+## E. Free tier
+
+### 14. Current free-tier rate limits (RPM, TPM, RPD)
+- **Answer:** Google **no longer publishes a fixed global static table** of exact numeric RPM, TPM, and RPD values per model in `ai.google.dev` docs. Quotas are dynamic, enforced **per Google Cloud project** (not per API key — multiple keys in one project share quota), reset daily at midnight Pacific Time, and exceeding any single dimension returns `429 RESOURCE_EXHAUSTED`. You must check your project's live numeric RPM/TPM/RPD directly in **Google AI Studio → Rate Limits** (`https://aistudio.google.com/`).
+- **Docs:** https://ai.google.dev/gemini-api/docs/rate-limits
+- **Status:** **could not verify** exact static numeric RPM/TPM/RPD values (intentionally omitted from official public docs; must be read from AI Studio dashboard for your project).
+
+### 15. Free-tier vs paid-tier data-use terms
+- **Answer:**
+  - **Free Tier (Unpaid Services):** Google **may use** prompts, uploaded videos/images, and outputs to provide, improve, and train Google products/models, and **human reviewers** may read, annotate, and process that data. Google explicitly instructs developers not to submit sensitive, confidential, or personal customer data on the free tier. *(Regional exception: EEA, UK, and Switzerland follow paid-tier data protections even on unpaid quota.)*
+  - **Paid Tier (Pay-as-you-go with linked Cloud Billing):** Google states it **does not use** your prompts, media, or responses to train/improve models, and data is **not** routed to human reviewers for model training.
+  - **Migration impact (M1 → M3):** Switching is a billing/project config change (linking Cloud Billing to your AI Studio/GCP project or swapping API key/project), matching your M3 seam — but **never run real customer vehicles (plates, VINs, customer voices) on the M1 free-tier key**.
+- **Docs:** https://ai.google.dev/gemini-api/terms
+- **Status:** **verified**
+
+---
+
+## F. Apple side (iOS 18+)
+
+### 16. `AVAssetImageGenerator` async APIs & portrait frame-extraction recipe
+- **Answer:**
+  - `func image(at time: CMTime) async throws -> (image: CGImage, actualTime: CMTime)` and `func images(for times: [CMTime]) -> AVAssetImageGenerator.Images` are both available since **iOS 16.0+** (and macOS 13.0+), so fully available on iOS 18+.
+  - Setting `requestedTimeToleranceBefore = .zero`, `requestedTimeToleranceAfter = .zero` (default is `.positiveInfinity`, which snaps to keyframes), and `appliesPreferredTrackTransform = true` (default is `false`, which yields unrotated landscape sensor frames for portrait iPhone videos) is confirmed as the exact documented recipe for frame-accurate, correctly oriented `CGImage` frames.
+- **Docs:** https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/image(at:) · https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/images(for:) · https://developer.apple.com/documentation/avfoundation/avassetimagegenerator
+- **Status:** **verified**
+
+### 17. `AVAssetExportPreset1280x720` portrait orientation & iOS 18 pitfalls
+- **Answer:**
+  - **iOS 18 API deprecation:** `AVAssetExportSession.exportAsynchronously(completionHandler:)` is **deprecated in iOS 18**. Use `try await exportSession.export(to: outputURL, as: .mp4)` (and `exportSession.states(updateInterval:)` for progress).
+  - **Portrait orientation pitfall:** Apple's `AVAssetExportPreset1280x720` doc describes it strictly as *"a preset to export a 1280 by 720 movie (720p HD) that contains H.264 video and AAC audio"* and does **not** explicitly guarantee 720×1280 upright pixel baking for portrait sources. In practice, iPhone portrait `.mov` clips store landscape sensor pixels + a 90° `preferredTransform` matrix; exporting with `AVAssetExportPreset1280x720` can either preserve rotation only as MP4 track metadata (leaving raw pixels 1280×720, which breaks if a downstream video pipeline ignores the MP4 rotation matrix) or export sideways if an `AVVideoComposition` is introduced without explicitly swapping `renderSize` to `(720, 1280)` and applying `preferredTransform` via `AVMutableVideoCompositionLayerInstruction`. Test Clip #1 must verify the exported `compressed.mp4` dimensions, `preferredTransform`, **and** how Gemini perceives upright vs rotated frames.
+- **Docs:** https://developer.apple.com/documentation/avfoundation/avassetexportpreset1280x720 · https://developer.apple.com/documentation/avfoundation/avassetexportsession/export(to:as:) · https://developer.apple.com/documentation/avfoundation/avassetexportsession/exportasynchronously(completionhandler:)
+- **Status:** **verified** for iOS 18 `export(to:as:)` deprecation/replacement; **could not verify** an official Apple doc guarantee that `AVAssetExportPreset1280x720` preserves portrait display size without `AVVideoComposition` (Apple's doc page is silent on portrait transform behavior — verify on-device).
+
+---
+
+## G. Shop-floor sanity check (advisory only)
+
+Compared against ASE Motorist Assurance Program (MAP) / AutoVitals / AAA / standard shop DVI conventions (sources: `motorist.org`, `autovitals.com`, AAA tire safety guidelines):
+
+1. **Brake pads (yours: Green > 5 mm, Yellow 3–5 mm, Red < 3 mm):**
+   - **Flag — `3 mm` boundary:** Industry DVI / MAP standards widely classify **3 mm (≈ 3/32") and below as RED** (mandatory replacement; mechanical wear indicators / "squealers" engage around 3 mm and thermal capacity drops), with **4–5 mm as Yellow** and **6 mm+ as Green**. Under your rule (`red < 3 mm`), a mechanic saying *"pads are at 3 mil"* lands in Yellow instead of Red unless the mechanic explicitly calls it urgent.
+2. **Tire tread (yours: Green > 5/32", Yellow 3/32"–5/32", Red < 3/32"):**
+   - **Mostly aligned, minor wet-weather nuance:** Putting `< 3/32"` (i.e., 2/32" and under) as **Red** matches the U.S. legal minimum / tread-wear-bar threshold, and **6/32"+** as Green matches industry convention. Note that **AAA and many shops treat 4/32" as the wet-weather replacement threshold** (still typically Yellow in DVI, with 3/32"–4/32" strongly cautioned), so your Yellow range (`3/32"–5/32"`) is standard, though some shops start Red at `3/32"` in winter/rainy climates.
+3. **Battery voltage (yours: Green > 12.4 V, Yellow 12.0–12.4 V, Red < 12.0 V):**
+   - **Major flag — resting vs. running / surface charge / AGM:**
+     - **Running/charging voltage (~13.7–14.7 V):** If a mechanic tests voltage with the engine running (checking alternator output) or reads a battery with surface charge right after shutoff, **> 12.4 V will falsely score Green** even on a weak battery (and conversely, 13.0 V running indicates a failing alternator, not a healthy battery!).
+     - **Resting (engine-off, no surface charge) open-circuit voltage:** Standard flooded lead-acid is **12.6–12.8 V at 100%**, **12.4 V at ~75%**, **12.2 V at ~50%** (sulfation starts), **12.0 V at ~25%**, **≤ 11.9 V discharged**. AGM batteries rest slightly higher (**12.8–13.0 V** at 100%). Calling 12.5 V "Green" is slightly lenient for AGM, and 12.1–12.2 V is already marginal/needs charge + load test.
+     - **Cranking voltage:** A mechanic may also narrate cranking voltage (healthy ≥ ~9.6 V), which would falsely score **Red** under `< 12.0 V`.
+   - **Advisory tweak for [SPEC.md §8](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L136):** Clarify in the prompt that battery voltage thresholds apply **only to resting (engine-off) open-circuit voltage**, and not to running/alternator voltage (~13.7–14.7 V) or cranking voltage (~9.6 V+ under load).
+
+---
+
+## H. Tools hook (M4 seam)
+
+### 18. `generateContent` REST `tools` array for `file_search` and `google_search`
+- **Answer:**
+  - **Exact `generateContent` REST JSON shapes** (note **camelCase** in `generateContent` REST JSON; snake_case `file_search` / `file_search_store_names` is Python SDK / Interactions API):
+    - **File Search:**
+      ```json
+      "tools": [{ "fileSearch": { "fileSearchStoreNames": ["fileSearchStores/<store-id>"] } }]
+      ```
+    - **Google Search grounding:**
+      ```json
+      "tools": [{ "googleSearch": {} }]
+      ```
+  - **Supported models:** Both `fileSearch` and `googleSearch` are supported on **Gemini 4** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`), **Gemini 3** (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`), and legacy `gemini-2.5-flash-lite`.
+  - **Combining with video input + structured JSON output:**
+    - **Video + tools:** Supported.
+    - **Structured JSON (`responseMimeType: "application/json"` + schema) + `fileSearch` / `googleSearch`:** Supported on **Gemini 3 and Gemini 4** models (use `responseJsonSchema`). *(Caveat: docs/issue reports note occasional empty responses or missing grounding metadata when combining `fileSearch` + structured JSON + `thinkingConfig` on some preview models — test before M4 rollout.)*
+  - **Restrictions to respect when designing the M1 `tools` hook:**
+    1. **Mutual exclusion:** `fileSearch` **cannot** be combined with `googleSearch` (or `urlContext`) in the same request.
+    2. **Omit when empty:** Keep your plan in [SPEC.md §5.1](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L56) to omit `"tools"` entirely when empty (don't encode `"tools": []`).
+    3. **Separate billing/quota:** `googleSearch` grounding has separate free-request limits/pricing beyond token quotas.
+- **Docs:** https://ai.google.dev/gemini-api/docs/file-search · https://ai.google.dev/gemini-api/docs/google-search · https://ai.google.dev/gemini-api/docs/structured-output
+- **Status:** **verified**
+
+---
+
+## Things that would break my plan
+
+1. **Passing `thinkingLevel: "minimal"` or `thinkingBudget` to `gemini-4-hydrogen` → HTTP `400 INVALID_ARGUMENT` ([SPEC.md §6.2](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L84)).** `gemini-4-hydrogen` accepts only `"low"`, `"medium"`, `"high"`, `"xhigh"` — omit `"minimal"` from its Playground options and never encode `thinkingBudget` for Gemini 4.
+2. **Expecting low `temperature` to work on `gemini-4-hydrogen` ([SPEC.md §6.2](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L84), [§10](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L158)).** Custom `temperature` (and `topP`/`topK`) is **ignored** on `gemini-4-hydrogen` under reasoning; don't rely on `temperature: 0.1` for determinism, and note/disable it in Playground for Gemini 4.
+3. **Legacy 2.5 fallback assumptions.** `gemini-2.5-flash` and `gemini-2.5-pro` are deprecated, and `gemini-2.5-flash-lite` is restricted to prior active users — use `gemini-4-hydrogen` (default) and `gemini-3.5-flash-lite` (fallback) for a new AI Studio project.
+4. **Files API JSON envelope mismatch between upload finalize and `files.get` polling ([SPEC.md §6.1](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L81)).** Upload finalize returns `{"file": { ... }}`, while `GET /v1beta/files/<id>` returns the `File` object at the **top level** without the `"file"` wrapper — using one `Decodable` type for both will break polling.
+5. **Pass 2 schema forcing `box_2d` when `found == false` ([SPEC.md §7.2](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L121)).** Make `box_2d` nullable (`["array", "null"]` under `responseJsonSchema`) when `found == false`, otherwise constrained decoding forces the model to invent 4 integers.
+6. **Hardcoded concurrency cap of 3 on free tier ([SPEC.md §6.5](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L95)).** Free-tier RPM/RPD limits are dynamic per project in AI Studio (not published statically); make Pass 2 concurrency configurable (e.g. default 2–3, adjustable in Playground) and handle `429` with backoff.
+7. **`AVAssetExportSession` iOS 18 deprecation & portrait orientation ([SPEC.md §6.3](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L87), [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L38)).** `exportAsynchronously` is deprecated on iOS 18 (use `try await export(to:as:)`), and `AVAssetExportPreset1280x720` does not have an official Apple doc guarantee that portrait pixels are baked upright — verify `compressed.mp4` orientation on-device (or bake with `AVVideoComposition` swapping `renderSize` to 720×1280 + `preferredTransform`).
+8. **Pass 2 part order hard rule ([SPEC.md §6.4](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L90), [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L41)).** Google docs are inconsistent on single-image part order (general multimodal guidance recommends `[image, text]`, while some SDK examples use `[text, image]`). Don't assume `[text, image]` is strictly required by the API — verify accuracy empirically.
+9. **M4 `tools` hook allowing `fileSearch` + `googleSearch` together ([SPEC.md §5.1](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L56)).** Combining `fileSearch` and `googleSearch` in the same request is rejected by the API, and `generateContent` REST expects camelCase (`fileSearch`/`fileSearchStoreNames`, `googleSearch`), not snake_case.
+10. **Battery voltage rule lacking engine-off qualifier ([SPEC.md §8](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L136)).** Without specifying *resting (engine-off) open-circuit voltage*, alternator charging readings (~14.2 V) will silently pass as Green and cranking voltage (~10 V) will falsely trigger Red.
+
+## Gate 2 — Prompt 2 spec review (VS Code Gemini, 2026-12-18)
+
+_Raw answer, unedited. Adopted/deferred items are listed in SPEC.md section 13._
+
+Read-only review of [SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md), [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md), and [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md). Claims about Gemini API behavior are marked **unverified**.
+
+### Must-Fix
+
+1. **Pipeline resumability & data loss ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §5.2, §7.1, §10):**
+   - Playground reruns change prompt/model/`fps`, yet §5.2 never invalidates `pass1.json`/`frames/`/`pass2/`/`annotated/`; `f1`/`f2` IDs will collide with stale prior files.
+   - Write via temp file + atomic rename before advancing `state.json` to prevent truncated-file resumes.
+   - Persist the Files API URI immediately post-upload *before* `ACTIVE` polling to avoid re-upload after mid-poll crashes.
+   - Copy `PhotosPicker`'s temp file atomically inside the callback, preserving `.mov`/`.mp4` extension instead of hardcoding `original.mov`.
+   - Sanitize or client-assign `finding.id` before using `frames/<findingId>.jpg` (model IDs risk collisions or path traversal).
+
+2. **Swift 6 strict-concurrency risks ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §5, §5.2, §6.5, §10):**
+   - `AVAsset`, `AVAssetImageGenerator`, `AVAssetExportSession`, and `UserDefaults` are non-`Sendable`; pass `URL` and `Sendable` config snapshots across isolation boundaries.
+   - Require `: Sendable` on `GeminiClient`, `InspectionStore`, and `ReportRenderer`; stream `Sendable` state snapshots to `@MainActor @Observable` view models and keep rendering off `@MainActor`.
+   - Guard `ReportPipeline` reentrancy per run UUID (concurrent Retry/Playground `await`s can double-upload); fold mutable `UploadCache` into `InspectionStore` (`state.json` single source of truth).
+
+3. **Arrow-placement edge cases ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §9):**
+   - Boxes >60% point to **box center**, covering the defect (§2 anti-goal); stop at perimeter or draw border-only.
+   - Tight <60% boxes (e.g., 85%×70%) can fail all 4 sides' min-tail checks with no fallback.
+   - Step 2 offsets the tip without clamping it inside the image; edge/corner boxes clip tips/strokes (add edge inset, clamp tip, define tie-breaks for portrait/landscape symmetry, and document top-left UIKit origin `ymin=0`).
+
+4. **Pass 1 prompt conflicts & omissions ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §8 vs §7.1, §1–2):**
+   - "or clearly shows" invites visual hallucination (§1–2); restrict to narrated findings.
+   - §8 omits `id`, `measured_value` (`null` if unspoken), and `dtc_codes` (`[]`) required by §7.1.
+   - "threshold… when one exists" invites invented external thresholds; restrict to the 3 listed rules, define unlisted-item/alternate-unit handling, and clarify mechanic judgment vs red-override priority.
+   - Model-side sorting breaks `FindingSorter`'s video-order tie-break; request chronological order and the clearest *visual* timestamp (pointed at, not merely named).
+
+5. **Cross-doc contradictions ([CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md), [SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md), [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md)):**
+   - [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L21) names `GeminiVideoService` vs `GeminiClient` (§5.1); [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md#L7) cites "Gemini Web" vs [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L13) ("No separate web chat").
+   - §5.2 omits `AVAssetExportPreset1280x720`, portrait-orientation verification ([CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L38)), and the 30 s–3 min duration limit ([CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L3)).
+
+### Suggestions
+
+6. **Pass 2 retry & drift fallback ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §5.2, §6.4):** Skip completed `pass2/<id>.json` on retry. Sequential `t, t+1s, t-1s` misses blurry `found==true` frames, duplicates clamped edge timestamps, and triples API calls. Prefer local sharpness selection in `[t-1s, t+1s]` (CoreImage/vImage) or one 3-frame call returning `best_frame` + `box_2d` (multi-image `box_2d` accuracy **unverified**).
+
+7. **Testing gaps ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §12):** Add tests for portrait/90°/180°/270° survival through `AVAssetExportPreset1280x720`, `{"findings": []}`, invalid `box_2d`, Playground invalidation, 429/concurrency-cap, and key redaction (§11). Add a 5th zero-defect + low-light clip to the 4-clip matrix to test hallucination resistance.
+
+8. **M2–M4 seams ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) §5.1–5.2, §7.1; [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md)):**
+   - **M2:** Wrap findings in a versioned `InspectionReport` (`schemaVersion`, run metadata) so VIN/recalls/PDF extend `ReportRenderer` without mutating `pass1.json`.
+   - **M3:** Abstract `GeminiClient` auth as a header/token provider (for future backend proxy/Bearer auth) and keep file paths inside `InspectionStore`.
+   - **M4:** Return raw response JSON alongside text from `GeminiClient` (already needed by Playground §10) so M4 reads `groundingMetadata` (**unverified**) without refactoring.
+
+
+## Gate 3 — Prompt 3 plan review (VS Code Gemini, Carbon, 2026-12-18)
+
+_Raw answer, unedited. Adopted/rejected items are summarized in the plan's Review Focus and task notes._
+
+Review of [2026-12-18-mechview-m1.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/plans/2026-12-18-mechview-m1.md) ("Plan") vs [SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md) and [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md).
+
+### Must-Fix
+
+- **[1 Spec / 2 Interfaces] Tasks 8, 9, 11 (Plan L198, L226–234, L263; SPEC §2, §5.2, §6.4):** `.framesExtracted` conflicts with lazy extraction and `t±1 s` fallback in `runPass2`; unless `r<N>/frames/<id>.jpg` stores the `usedTimestamp` JPEG, `Annotating` draws `t±1`'s box onto frame `t`.
+- **[1 Spec / 2 Interfaces / 3 macOS] Tasks 8–10, 13 (Plan L200–202, L231, L248, L290; SPEC §5.2 L89):** `MechViewKit` cannot import `AVFoundation`, leaving `RunState.durationSeconds` `nil` (never set), disabling Pass 1 upper-bound clamping and leaving `importCheck` (`<1 s` / `>3 min`) unwired.
+- **[1 Spec / 2 Interfaces / 3 Tests] Tasks 7–9, 11, 14 (Plan L180, L201, L231, L263, L298–300; SPEC §5.1, §10, §12 L198):** Nothing stores request headers or timings for Playground; `x-goog-api-key` is header-only, so redacting `PromptBuilder` JSON cannot fail (test header/URL redaction in `MechViewKit`).
+- **[1 Spec / 2 Interfaces] Tasks 8, 11, 13 (Plan L198–204, L263, L290; SPEC §5.1 L61, §5.2 L66/L90, §10 L189):** `RunFile` lacks `.report(Int)` (and `rerunPass1` must run through render); `.failed` drops which stage failed; `RunState` lacks `findingCount`/`worstSeverity` for Home; `ReportRenderer` seam is missing.
+- **[4 Swift 6] Tasks 7–11, 14 (Plan L176–181, L202–203, L235–238, L246–252, L263, L296–298):**
+  - *Actors:* Mark `FileInspectionStore.url(for:run:)` `nonisolated`; register active `ReportPipeline` tasks before the first `await` across `start`/`rerunPass1`.
+  - *Sendable/closures:* Mark `GeminiFile.State: Sendable` and `sleep: @escaping @Sendable = { try await Task.sleep(for: $0) }`; don't capture non-`Sendable` `AVAssetImageGenerator` in Task 10's spy.
+  - *AsyncStream:* Single-consumer stream breaks across `HomeViewModel` + `RunViewModel`; multicast continuations with `onTermination`.
+  - *Pass 2 limiter/dedup:* Use a sliding-window `TaskGroup`, not a semaphore (`DispatchSemaphore` unavailable/deadlocks; custom semaphores leak on cancel); coalesce in-flight frame `Task`s in an actor.
+  - *UserDefaults:* Non-`Sendable`; mark `PlaygroundViewModel` `@MainActor @Observable`.
+- **[8 Gemini API] Tasks 6, 7, 14 (Plan L154–168, L180–191, L300):**
+  - Encode `mediaResolution` as `MEDIA_RESOLUTION_LOW`/`_MEDIUM`/`_HIGH` (https://ai.google.dev/api/generate-content), not raw `String`.
+  - `gemini-4-hydrogen` (`low|medium|high|xhigh`, confirmed free/paid) differs from fallback `gemini-3.5-flash-lite` (`minimal|low|medium|high`, no `xhigh`, `temperature` unsupported/ignored; https://ai.google.dev/gemini-api/docs/models); update `ThinkingLevel`/`validate()` (reject `.level` on `2.5`) and Task 14.
+  - Skip `thought == true` parts (https://ai.google.dev/gemini-api/docs/thinking); test Step 2 upload headers, omit `x-goog-api-key` on `X-Goog-Upload-URL`, test `/v1beta/{file.name}` vs `/v1beta/models/{model}:generateContent` paths (https://ai.google.dev/api/files), and align "3 attempts" vs SPEC §6.5 "max 3" retries (`Retry-After` on 429).
+- **[6 Ordering] Tasks 5, 15 (Plan L137–143, L303–308; CLAUDE.md L47):** Don't let agents read external home-directory secrets or run `grep -r` (scans gitignored files); have owner create the gitignored xcconfig, use `git grep`, wire `#include?` + `GENERATE_INFOPLIST_FILE` in Task 5 (avoids synced `Info.plist` collision), and run a live smoke test after Task 7/11.
+
+### Suggestions
+
+- **[3 Tests / 1 Spec] Tasks 1, 3, 5, 8, 10, 12, 13:** Drop unfalsifiable `extraKeysIgnored` (Task 1 L83); custom-decode `Pass2Result.box2d` so non-ints yield `nil` (Task 3 L110; SPEC §7.2); run `xcodebuild test` in Task 5 L143; pre-populate destination in `writesAreAtomic` (Task 8 L209); test ≤1600 px downscale and clamped frame identity/`NaN` in Task 10 L246–253 (generator clamps silently); set `format.scale = 1` (Task 12 L282); `ViewModelTests` cannot test card layout (Task 13 L292).
+- **[5 Steps / 6 Ordering] Tasks 5, 9–13:** Split oversized Tasks 9, 10, 13; move `SecretsLoader`, `importCheck`, and Task 11 before simulator tests; avoid mid-step doc edits (Tasks 5, 11); clarify `pass1.json` format, `Double` "same second" bucketing, retrying 500-failed `pass2/<id>.json`, and SPEC §2/§10 camera optionality.
+- **[7 Review Focus] Tasks 8–13 (Plan L24–30):** Keep #2 and #3; replace `NaN`/same-second/schema-blocked counts with likelier failures: (1) screen-lock dropping `URLSession` mid-upload/Pass-1; (2) 90°-rotated/HDR-shifted portrait frames; (3) speech-to-camera lag + fallback frame mismatch; (4) hallucinations or resting-voltage rules applied to running engines; (5) double-copied 4K originals filling disk.
+- **[8 Gemini API] Tasks 6, 7:** Confirmed: `videoMetadata.fps` + part order (https://ai.google.dev/gemini-api/docs/video-understanding), `responseJsonSchema`, Files API envelopes/48 h expiry. **Unverified:** REST `fps <= 24` cap, Hydrogen ignoring `temperature`, `X-Goog-Upload-URL` accepting `x-goog-api-key`.
