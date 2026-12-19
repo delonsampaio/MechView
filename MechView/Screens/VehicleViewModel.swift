@@ -127,7 +127,8 @@ final class VehicleViewModel {
         case .notChecked(let reason):
             return "Recalls not checked (\(reason))."
         case .needsModelPick:
-            return "Pick the model name NHTSA uses for this vehicle to check its recalls."
+            return "NHTSA lists nothing under \(decodedModelName ?? "the decoded model name"). These similar names "
+                + "have recalls; pick one only if it is this vehicle."
         }
     }
 
@@ -178,7 +179,8 @@ final class VehicleViewModel {
         switch lookup.status {
         case .checked where lookup.recalls.isEmpty, .noMatch:
             // Always names what was asked (a checked zero only exists in files from earlier builds).
-            return "NHTSA lists no recalls for \(recallsSubject ?? "this vehicle"); check the VIN at nhtsa.gov/recalls"
+            return "NHTSA lists no recalls for \(recallsSubject ?? "this vehicle") (same reply as for an unrecognised "
+                + "name); check the VIN at nhtsa.gov/recalls"
         case .checked:
             let count = lookup.recalls.count
             let text = "\(count) model-level recall\(count == 1 ? "" : "s") listed"
@@ -190,7 +192,7 @@ final class VehicleViewModel {
         }
     }
 
-    /// The decoded (vPIC) model name, offered as "None of these" next to the catalog names.
+    /// The decoded (vPIC) model name, offered as "None of these: it's a {name}" next to the catalog names.
     var decodedModelName: String? {
         guard let model = record?.vehicle?.model.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty
         else { return nil }

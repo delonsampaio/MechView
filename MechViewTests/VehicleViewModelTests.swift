@@ -602,7 +602,9 @@ struct VehicleViewModelTests {
         await model.lookUp()
         #expect(model.phase == .ready)
         #expect(model.modelCandidates == ["F-150", "F-150 LIGHTNING"])
-        #expect(model.recallsNote != nil)
+        #expect(model.recallsNote == "NHTSA lists nothing under F150. These similar names have recalls; pick one only "
+            + "if it is this vehicle.")
+        #expect(model.recallsCardLine == "Pick a model name to check recalls")
 
         await model.pickModel("F-150")
 
@@ -629,7 +631,8 @@ struct VehicleViewModelTests {
             + "with no recalls and for a name it does not recognise, so check the VIN at nhtsa.gov/recalls.")
         #expect(!note.contains("0 recalls"))
         #expect(model.recallsHeader == "Recalls for 2003 HONDA Accord")
-        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord; check the VIN at nhtsa.gov/recalls")
+        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognised name); "
+            + "check the VIN at nhtsa.gov/recalls")
         #expect(!model.canRetry)
     }
 
@@ -646,7 +649,8 @@ struct VehicleViewModelTests {
         await model.load()
         #expect(model.recallsNote == VehicleViewModel.noRecallsListedNote(lookup(.noMatch)))
         #expect(model.recallsHeader == "Recalls for 2003 HONDA Accord")
-        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord; check the VIN at nhtsa.gov/recalls")
+        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognised name); "
+            + "check the VIN at nhtsa.gov/recalls")
     }
 
     // MARK: VIN checks
@@ -1109,7 +1113,8 @@ struct VehicleViewModelTests {
         await model3.lookUp(overrideCheck: true)
         #expect(model3.recallsHeader == "Recalls for 2003 HONDA Accord (unverified decode)")
         #expect(model3.recallsCardLine ==
-            "NHTSA lists no recalls for 2003 HONDA Accord (unverified decode); check the VIN at nhtsa.gov/recalls")
+            "NHTSA lists no recalls for 2003 HONDA Accord (unverified decode) (same reply as for an unrecognised name); "
+            + "check the VIN at nhtsa.gov/recalls")
 
         // Trusted, after a model pick: the picked name is shown on the card too.
         let run4 = try await rig.makeRun()

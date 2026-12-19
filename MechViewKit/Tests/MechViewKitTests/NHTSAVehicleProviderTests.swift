@@ -372,6 +372,19 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     #expect(urls.last == recallsURL("BMW", "X3%20F", "2011"))
 }
 
+@Test func sameNameTriesAndLookAlikeProbesShareTheCapOfSix() async throws {
+    // 2 fold-equal spellings + 6 look-alikes: exactly 6 extra requests (2 same-name tries, then 4 probes).
+    let names = ["X-3", "X 3", "X3 A", "X3 B", "X3 C", "X3 D", "X3 E", "X3 F"]
+    let (p, transport) = provider([empty400, .response(200, catalog(names))] + Array(repeating: empty400, count: 8))
+    #expect(try await p.recalls(for: vehicle()).status == .noMatch)
+    let urls = await transport.urls.map(\.absoluteString)
+    #expect(urls.count == 2 + 6)
+    #expect(Array(urls.dropFirst(2)) == [
+        recallsURL("BMW", "X-3", "2011"), recallsURL("BMW", "X%203", "2011"), recallsURL("BMW", "X3%20A", "2011"),
+        recallsURL("BMW", "X3%20B", "2011"), recallsURL("BMW", "X3%20C", "2011"), recallsURL("BMW", "X3%20D", "2011"),
+    ])
+}
+
 @Test func foldEqualCatalogNameIsTriedAutomatically() async throws {
     let (p, transport) = provider([
         empty400, .response(200, catalog(["F150 RAPTOR", "F150"])), .response(200, fixture("recalls-bmw-x3-2011.json")),
@@ -610,6 +623,25 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     let task = Task { try await p.recalls(for: teslaModelY) }
     await #expect(throws: CancellationError.self) { try await task.value }
     #expect(await transport.urls.count == 3)
+}
+
+@Test func cancellationBeforeTheNextProbeSendsNothingMore() async throws {
+    // Cancelled while the same-name try is answered: the first look-alike probe is never sent.
+    let (p, transport) = provider([
+        empty400, .response(200, catalog(["X-3", "X3 A"])),
+        .cancelTaskThenRespond(400, fixture("recalls-nomatch-400.json")), empty400,
+    ])
+    let task = Task { try await p.recalls(for: vehicle()) }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(await transport.urls.count == 3)
+
+    // Cancelled while the catalog is answered: no probe at all.
+    let (p2, transport2) = provider([
+        empty400, .cancelTaskThenRespond(200, fixture("models-tesla-2023.json")), empty400,
+    ])
+    let task2 = Task { try await p2.recalls(for: teslaModelY) }
+    await #expect(throws: CancellationError.self) { try await task2.value }
+    #expect(await transport2.urls.count == 2)
 }
 
 // MARK: - Fix round 1
