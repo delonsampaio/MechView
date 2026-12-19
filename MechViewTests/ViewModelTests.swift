@@ -572,6 +572,45 @@ struct ViewModelTests {
         #expect(await pipeline.startedRuns == [runID])
     }
 
+    /// After "Analyze anyway" the copy runs with the picker's spinner already gone: the model keeps
+    /// its own busy flag from the claim to the end of the import.
+    @Test func confirmedImportIsBusyFromClaimToEnd() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let copy = try rig.makePickerCopy()
+        let model = homeModel(rig, duration: 300)
+        #expect(await model.importVideo(copy) == .needsConfirmation)
+        #expect(!model.isImportingConfirmed, "waiting in the dialog is not importing")
+
+        let claimed = try #require(model.claimPendingImport())
+        #expect(model.isImportingConfirmed)
+        model.cancelPendingImport()  // the dialog's binding reset
+        #expect(model.isImportingConfirmed)
+
+        _ = await model.runConfirmedImport(claimed)
+        #expect(!model.isImportingConfirmed)
+
+        // Nothing to claim: the flag stays off.
+        #expect(model.claimPendingImport() == nil)
+        #expect(!model.isImportingConfirmed)
+    }
+
+    @Test func openingAReportNeverPushesTheSameReportTwice() {
+        let id = UUID(), other = UUID()
+        let processing = Route.processing(id)
+
+        // The finished Processing screen is replaced, so Back returns to Home.
+        #expect(RootNavigation.pushingReport(id, onto: [processing], replacing: processing) == [.report(id)])
+        // A double tap on "Open report": the report is already on top.
+        #expect(RootNavigation.pushingReport(id, onto: [processing, .report(id)], replacing: nil) == [processing, .report(id)])
+        // The run finishing while its partial report is open on top of Processing.
+        #expect(RootNavigation.pushingReport(id, onto: [processing, .report(id)], replacing: processing) == [processing, .report(id)])
+        // Opening the report from a partial Processing screen keeps Processing underneath.
+        #expect(RootNavigation.pushingReport(id, onto: [processing], replacing: nil) == [processing, .report(id)])
+        // A different run's report on top does not block this one.
+        #expect(RootNavigation.pushingReport(id, onto: [.report(other)], replacing: nil) == [.report(other), .report(id)])
+    }
+
     @Test func cancelWithoutClaimDeletesTheTempCopy() async throws {
         let rig = Rig()
         defer { rig.cleanUp() }

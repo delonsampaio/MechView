@@ -10,6 +10,18 @@ enum Route: Hashable {
     case report(UUID)
 }
 
+enum RootNavigation {
+    /// The path after opening a run's report. `route` (the finished Processing screen) is dropped
+    /// when it is on top, so Back returns to Home. A report already on top is not pushed again
+    /// (double tap on "Open report", or a run finishing while its partial report is open).
+    static func pushingReport(_ id: UUID, onto path: [Route], replacing route: Route?) -> [Route] {
+        var result = path
+        if let route, result.last == route { result.removeLast() }
+        if result.last != .report(id) { result.append(.report(id)) }
+        return result
+    }
+}
+
 // MARK: - Shared report lookup
 
 extension InspectionStore {
@@ -94,6 +106,9 @@ final class HomeViewModel {
         let durationSeconds: Double
     }
     private var pending: PendingImport?
+    /// A confirmed long import is running (its copy can take a while). The Home screen keeps the
+    /// import controls disabled and shows its spinner until it ends.
+    private(set) var isImportingConfirmed = false
     @ObservationIgnored private var refreshGeneration = 0
 
     @ObservationIgnored private let store: any InspectionStore
@@ -166,12 +181,14 @@ final class HomeViewModel {
     /// `cancelPendingImport` has nothing left to delete and the claimant owns the temp copy.
     func claimPendingImport() -> PendingImport? {
         defer { pending = nil }
+        if pending != nil { isImportingConfirmed = true }
         return pending
     }
 
     /// Imports a claimed long clip. Deletes its temp copy on every path.
     func runConfirmedImport(_ claimed: PendingImport) async -> ImportOutcome {
-        await createRunAndStart(claimed.url, durationSeconds: claimed.durationSeconds)
+        defer { isImportingConfirmed = false }
+        return await createRunAndStart(claimed.url, durationSeconds: claimed.durationSeconds)
     }
 
     /// Deletes the temp copy of an import still waiting (Cancel, or the dialog being dismissed).

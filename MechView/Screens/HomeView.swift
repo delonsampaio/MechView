@@ -69,7 +69,9 @@ struct HomeView: View {
     // MARK: Pieces
 
     private var newInspectionButton: some View {
-        let loading = isLoadingPick  // the label closure is nonisolated, so read the state here
+        // The label closure is nonisolated, so read the state here. The long-import flag covers the
+        // copy that starts after "Analyze anyway", when the picker's own spinner is already gone.
+        let loading = isLoadingPick || model.isImportingConfirmed
         return PhotosPicker(selection: $pickerItem, matching: .videos) {
             HStack(spacing: 8) {
                 if loading {
@@ -84,7 +86,7 @@ struct HomeView: View {
             .foregroundStyle(.white)
             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .disabled(!model.canImport || isLoadingPick)
+        .disabled(!model.canImport || loading)
         .opacity(model.canImport ? 1 : 0.4)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

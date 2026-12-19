@@ -55,7 +55,6 @@ struct RootView: View {
 
     /// The finished Processing screen is replaced by the report, so Back returns to Home.
     private func showReport(_ id: UUID, replacing route: Route?) {
-        if let route, path.last == route { path.removeLast() }
-        path.append(.report(id))
+        path = RootNavigation.pushingReport(id, onto: path, replacing: route)
     }
 }

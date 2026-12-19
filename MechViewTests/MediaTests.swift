@@ -280,4 +280,41 @@ struct MediaTests {
         #expect(copy.url.pathExtension == "MOV")
         #expect(try Data(contentsOf: copy.url) == Data("video bytes".utf8))
     }
+
+    @Test func staleSweepRemovesOnlyOldPickerCopies() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sweep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let now = Date()
+        func make(_ name: String, age: TimeInterval) throws -> URL {
+            let url = folder.appendingPathComponent(name)
+            try Data([1]).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+            return url
+        }
+        let day = 24.0 * 60 * 60
+        let oldCopy = try make(VideoFile.temporaryPrefix + "A.mov", age: 2 * day)
+        let freshCopy = try make(VideoFile.temporaryPrefix + "B.mov", age: 60)
+        let oldOther = try make("someone-elses-file.mov", age: 30 * day)
+        let oldPlain = try make(UUID().uuidString + ".mov", age: 30 * day)
+        let subfolder = folder.appendingPathComponent(VideoFile.temporaryPrefix + "dir")
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30 * day)], ofItemAtPath: subfolder.path)
+
+        let removed = VideoFile.removeStaleTemporaryCopies(olderThan: day, in: folder, now: now)
+
+        #expect(removed == 1)
+        #expect(!FileManager.default.fileExists(atPath: oldCopy.path))
+        #expect(FileManager.default.fileExists(atPath: freshCopy.path), "under a day old")
+        #expect(FileManager.default.fileExists(atPath: oldOther.path), "not ours")
+        #expect(FileManager.default.fileExists(atPath: oldPlain.path), "not ours")
+        #expect(FileManager.default.fileExists(atPath: subfolder.path), "only regular files")
+
+        // A new copy carries the prefix, so it is covered by the sweep later.
+        let source = folder.appendingPathComponent("src.mov")
+        try Data([2]).write(to: source)
+        let copy = try VideoFile.copyToTemporary(source)
+        defer { try? FileManager.default.removeItem(at: copy.url) }
+        #expect(copy.url.lastPathComponent.hasPrefix(VideoFile.temporaryPrefix))
+    }
 }
