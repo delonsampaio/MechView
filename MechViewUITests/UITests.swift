@@ -216,6 +216,52 @@ final class UITests: XCTestCase {
         capture("key-banner")
     }
 
+    func testVehicleSheetLooksUpAndShowsRecalls() {
+        let app = launch(fixture: "vehicle-ready")
+        openFirstRun(in: app)
+
+        let add = app.buttons["report.addVehicle"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "The report should offer to add a vehicle")
+        add.tap()
+
+        let field = app.textFields["vehicle.vinField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "The vehicle sheet should show the VIN field")
+        field.tap()
+        field.typeText("1HGCM82633A004352")
+
+        let lookUp = app.buttons["vehicle.lookUp"]
+        XCTAssertTrue(lookUp.waitForExistence(timeout: 5))
+        XCTAssertEqual(lookUp.label, "Look up", "A full valid VIN uses the normal look-up")
+        lookUp.tap()
+
+        let card = app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "A decoded vehicle should show its card")
+
+        let note = "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
+            + "Check the VIN at nhtsa.gov/recalls."
+        let noteText = app.staticTexts.containing(NSPredicate(format: "label == %@", note)).firstMatch
+        // The keyboard covers the result, so close it before the screenshots.
+        if app.keyboards.count > 0 { app.navigationBars.firstMatch.tap() }
+        capture("vehicle-card")
+        scrollUntil(app, noteText.exists && noteText.isHittable)
+        XCTAssertTrue(noteText.waitForExistence(timeout: 5), "The model-level recalls note should be shown verbatim")
+
+        let rows = app.descendants(matching: .any).matching(identifier: "vehicle.recallRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 2, "The fixture lists two recalls")
+        scrollUntil(app, rows.element(boundBy: 1).isHittable)
+        capture("vehicle-recalls")
+    }
+
+    func testEmptyReportStillOffersTheVehicleCard() {
+        let app = launch(fixture: "report-empty")
+        openFirstRun(in: app)
+
+        let card = app.descendants(matching: .any).matching(identifier: "report.vehicleCard").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "An empty report still shows the vehicle card")
+        XCTAssertTrue(app.buttons["report.addVehicle"].exists, "and the way to add a vehicle")
+    }
+
     // MARK: Helpers
 
     private func launch(fixture: String) -> XCUIApplication {
