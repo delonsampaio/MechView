@@ -43,7 +43,7 @@ struct SystemIdleTimer: IdleTimerControlling {
 @MainActor
 final class AppEnvironment {
     let store: FileInspectionStore
-    let pipeline: ReportPipeline
+    let pipeline: any PipelineControlling
     let configProvider: any RunConfigProviding
     /// `nil` when a usable key was found. Never contains the key.
     let keyProblem: String?
@@ -80,4 +80,28 @@ final class AppEnvironment {
             frameFactory: FrameExtractorFactory(),
             annotator: AnnotatedImageRenderer())
     }
+
+    /// The environment the app starts with. A Debug build launched with `-UITestFixture <name>` gets
+    /// canned data and a fake pipeline (see `UITestFixtures.swift`); everything else gets the real one.
+    static func forLaunch() -> AppEnvironment {
+        #if DEBUG
+        if let fixture = UITestFixture.current() { return AppEnvironment(fixture: fixture) }
+        #endif
+        return AppEnvironment()
+    }
+
+    #if DEBUG
+    /// Wires pre-built parts together (UI-test fixtures).
+    init(
+        store: FileInspectionStore,
+        pipeline: any PipelineControlling,
+        configProvider: any RunConfigProviding,
+        keyProblem: String?
+    ) {
+        self.store = store
+        self.pipeline = pipeline
+        self.configProvider = configProvider
+        self.keyProblem = keyProblem
+    }
+    #endif
 }

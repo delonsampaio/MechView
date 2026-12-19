@@ -41,6 +41,17 @@
                ReferencedContainer = "container:MechView.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A10000000000000000000300"
+               BuildableName = "MechViewUITests.xctest"
+               BlueprintName = "MechViewUITests"
+               ReferencedContainer = "container:MechView.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

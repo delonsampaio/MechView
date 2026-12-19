@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct MechViewApp: App {
-    @State private var environment = AppEnvironment()
+    @State private var environment = AppEnvironment.forLaunch()
 
     var body: some Scene {
         WindowGroup {

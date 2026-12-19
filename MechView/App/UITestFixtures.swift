@@ -1,0 +1,285 @@
+#if DEBUG
+import CoreGraphics
+import Foundation
+import MechViewKit
+import UIKit
+
+// UI-test fixtures. Compiled into Debug builds only; a Release build contains none of this.
+//
+// Launching with `-UITestFixture <name>` swaps the app's store and pipeline for canned ones:
+// the store lives in a temp folder filled with finished run folders, and the pipeline is a
+// fake that never touches the network, the key, the photo library or the video compressor.
+
+/// The canned scenarios a UI test can ask for.
+enum UITestFixture: String, Sendable {
+    /// One finished run: a red finding with an arrow, a yellow one with no measured value and a very
+    /// long summary, a green one without an arrow.
+    case reportMixed = "report-mixed"
+    /// One finished run with no findings.
+    case reportEmpty = "report-empty"
+    /// One failed run (rate limited during upload), no report.
+    case runFailed = "run-failed"
+    /// One run that failed while drawing callouts, with a report that is missing some arrows.
+    case runPartial = "run-partial"
+
+    static let launchArgument = "-UITestFixture"
+
+    /// The fixture named after `-UITestFixture` in `arguments`, if any.
+    static func current(arguments: [String] = ProcessInfo.processInfo.arguments) -> UITestFixture? {
+        guard let index = arguments.firstIndex(of: launchArgument), arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        return UITestFixture(rawValue: arguments[index + 1])
+    }
+}
+
+extension AppEnvironment {
+    /// Fixture environment: a fresh temp store and the fake pipeline. No key is read, so `keyProblem` is nil.
+    convenience init(fixture: UITestFixture) {
+        let root = URL.temporaryDirectory.appendingPathComponent("MechViewUITestFixture", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        let store = FileInspectionStore(root: root)
+        self.init(
+            store: store,
+            pipeline: FixturePipeline(store: store, fixture: fixture),
+            configProvider: DefaultRunConfigProvider(),
+            keyProblem: nil)
+    }
+}
+
+// MARK: - Fake pipeline
+
+/// Serves a fixture's runs from the store and its reports from memory. `start` never does real
+/// work: it records the call and moves the run to the stage a retry would reach first.
+actor FixturePipeline: PipelineControlling {
+    private let store: any InspectionStore
+    private let fixture: UITestFixture
+    private var seeding: Task<[UUID: InspectionReport], Never>?
+    private var continuations: [UUID: AsyncStream<RunState>.Continuation] = [:]
+    /// Runs `start` was called for, in order.
+    private(set) var startedRuns: [UUID] = []
+    private(set) var rerunRuns: [UUID] = []
+
+    init(store: any InspectionStore, fixture: UITestFixture) {
+        self.store = store
+        self.fixture = fixture
+    }
+
+    func start(run: UUID, config: GeminiRunConfig) async {
+        startedRuns.append(run)
+        let stage = fixture.retryStage
+        guard let state = try? await store.update(run, { state in
+            state.stage = stage
+            state.failedStage = nil
+            state.failureMessage = nil
+        }) else { return }
+        publish(state)
+    }
+
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {
+        rerunRuns.append(run)
+    }
+
+    func updates() async -> AsyncStream<RunState> {
+        // The store is filled before the first screen reads it: every screen subscribes first.
+        _ = await reports()
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: RunState.self, bufferingPolicy: .unbounded)
+        continuations[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeContinuation(id) }
+        }
+        return stream
+    }
+
+    func report(for run: UUID) async throws -> InspectionReport {
+        guard let report = await reports()[run] else { throw ReportPipelineError.reportNotFound(run) }
+        return report
+    }
+
+    // MARK: Private
+
+    private func removeContinuation(_ id: UUID) {
+        continuations[id] = nil
+    }
+
+    private func publish(_ state: RunState) {
+        for continuation in continuations.values { continuation.yield(state) }
+    }
+
+    /// Builds the fixture once and returns its reports by run id.
+    private func reports() async -> [UUID: InspectionReport] {
+        if let seeding { return await seeding.value }
+        let store = store
+        let fixture = fixture
+        let task = Task { await FixtureBuilder.build(fixture, into: store) }
+        seeding = task
+        return await task.value
+    }
+}
+
+private extension UITestFixture {
+    /// Where `FixturePipeline.start` leaves the run, so a tap on Retry visibly does something.
+    var retryStage: RunStage {
+        self == .runPartial ? .pass2Done : .uploaded
+    }
+}
+
+// MARK: - Fixture data
+
+/// Writes a fixture's run folders (state, report, raw frames and annotated frames) through the store.
+enum FixtureBuilder {
+    private static let runID = UUID(uuidString: "00000000-0000-4000-8000-0000000000A1")!
+
+    /// Returns the reports the fake pipeline serves, by run id.
+    static func build(_ fixture: UITestFixture, into store: any InspectionStore) async -> [UUID: InspectionReport] {
+        let created = Date(timeIntervalSinceNow: -3600)
+        let base = RunState(
+            id: runID, createdAt: created, originalFileName: "original.mov",
+            durationSeconds: 95, stage: .rendered, revision: 1)
+        do {
+            switch fixture {
+            case .reportMixed:
+                let report = try await seed(
+                    store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
+                return [runID: report]
+
+            case .reportEmpty:
+                let report = try await seed(store, state: base, findings: [], boxes: [:], created: created)
+                return [runID: report]
+
+            case .runFailed:
+                var state = base
+                state.stage = .failed
+                state.revision = 0
+                state.failedStage = .uploading
+                state.failureMessage = "The Gemini service is rate-limiting this key. Wait a minute and tap Retry."
+                try await store.save(state)
+                return [:]
+
+            case .runPartial:
+                var state = base
+                state.stage = .failed
+                state.failedStage = .pass2Done
+                state.failureMessage = "Some callouts couldn't be drawn. Tap Retry to try again."
+                let report = try await seed(
+                    store, state: state, findings: Array(mixedFindings.prefix(2)), boxes: mixedBoxes, created: created)
+                return [runID: report]
+            }
+        } catch {
+            return [:]
+        }
+    }
+
+    /// Writes the report, the frames and the annotated images for `findings`, then the run state with
+    /// the summary fields the Home list shows.
+    private static func seed(
+        _ store: any InspectionStore,
+        state: RunState,
+        findings: [Finding],
+        boxes: [String: NormalizedBox],
+        created: Date
+    ) async throws -> InspectionReport {
+        let report = InspectionReport.make(
+            runID: state.id, createdAt: created, modelID: "fixture",
+            findings: findings,
+            outcomes: findings.map {
+                Pass2Outcome(findingID: $0.id, box: boxes[$0.id], usedTimestamp: $0.timestampSeconds)
+            })
+        let renderer = AnnotatedImageRenderer()
+        for (index, entry) in report.findings.enumerated() {
+            let finding = entry.finding
+            let frame = try makeFrame(for: finding, variant: index)
+            let annotated = try await renderer.annotate(
+                frameJPEG: frame, box: boxes[finding.id], severity: finding.severity)
+            try await store.write(frame, .frame(state.revision, finding.id), run: state.id)
+            try await store.write(annotated, .annotated(state.revision, finding.id), run: state.id)
+        }
+        try await store.write(JSONEncoder().encode(report), .report(state.revision), run: state.id)
+        var saved = state
+        saved.findingCount = report.findings.count
+        saved.worstSeverity = report.findings.first?.finding.severity
+        try await store.save(saved)
+        return report
+    }
+
+    // MARK: Findings
+
+    private static var mixedFindings: [Finding] {
+        [
+            Finding(
+                id: "f1", component: "Front brake pads", severity: .red, category: .safety,
+                timestampSeconds: 12.0, measuredValue: "2 mm",
+                techTranscript: "Front pads are down to about two millimetres, metal is starting to show.",
+                customerSummary: "Your front brake pads are almost worn out. They should be replaced soon to keep stopping distances safe.",
+                visualTargetHint: "the front brake pad"),
+            Finding(
+                id: "f2", component: "Rear tires", severity: .yellow, category: .maintenance,
+                timestampSeconds: 41.5, measuredValue: nil,
+                techTranscript: "Rears are wearing on the inside edge, getting low but not bad yet.",
+                customerSummary: longSummary,
+                visualTargetHint: "the inner edge of the rear tire"),
+            Finding(
+                id: "f3", component: "Battery", severity: .green, category: .reliability,
+                timestampSeconds: 78.0, measuredValue: "12.6 V",
+                techTranscript: "Battery tests fine, twelve point six volts at rest.",
+                customerSummary: "Your battery is in good shape.",
+                visualTargetHint: "the battery"),
+        ]
+    }
+
+    /// The red finding has a box (so an arrow is drawn); the green one has none.
+    private static var mixedBoxes: [String: NormalizedBox] {
+        var boxes: [String: NormalizedBox] = [:]
+        if let box = NormalizedBox(array: [520, 330, 640, 700]) { boxes["f1"] = box }
+        if let box = NormalizedBox(array: [300, 200, 420, 600]) { boxes["f2"] = box }
+        return boxes
+    }
+
+    private static let longSummary = """
+        Both rear tires are wearing faster on the inside edge than on the rest of the tread. \
+        They are still legal and safe to drive on today, but the uneven wear usually points to a wheel \
+        alignment that has drifted out of specification, and left alone it will shorten the life of both \
+        tires and may make the car pull slightly when you brake. We suggest having the alignment checked \
+        at your next service visit and rotating the tires at the same time so the wear evens out. If you \
+        notice the steering wheel sitting off-centre, a vibration at highway speed, or the car drifting to \
+        one side on a flat road, book the check sooner. No work is needed today, and nothing about this \
+        finding affects whether the car is safe to drive home. We will measure the tread depth again at \
+        the next visit and compare it with today's reading so you can see how quickly the tires are wearing.
+        """
+
+    // MARK: Frames
+
+    /// A 1080 x 1920 portrait JPEG: a grey road-ish scene with a coloured block where the box sits.
+    private static func makeFrame(for finding: Finding, variant: Int) throws -> Data {
+        let size = CGSize(width: 1080, height: 1920)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let tints: [UIColor] = [
+            UIColor(white: 0.30, alpha: 1), UIColor(red: 0.28, green: 0.32, blue: 0.38, alpha: 1),
+            UIColor(red: 0.30, green: 0.36, blue: 0.30, alpha: 1),
+        ]
+        let data = renderer.jpegData(withCompressionQuality: 0.9) { context in
+            tints[variant % tints.count].setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.20, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: size.height * 0.62, width: size.width, height: size.height * 0.38))
+            // The "component": a lighter block in the middle of where the box is drawn.
+            UIColor(red: 0.75, green: 0.72, blue: 0.62, alpha: 1).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 380, y: 1060, width: 300, height: 180))
+            let label = finding.component as NSString
+            label.draw(
+                at: CGPoint(x: 60, y: 90),
+                withAttributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 64),
+                    .foregroundColor: UIColor.white,
+                ])
+        }
+        guard !data.isEmpty else { throw AnnotationError.encodingFailed }
+        return data
+    }
+}
+#endif
