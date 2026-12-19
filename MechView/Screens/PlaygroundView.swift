@@ -10,6 +10,13 @@ struct PlaygroundView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !model.validationErrors.isEmpty {
+                    Section {
+                        Text("Fix the highlighted fields to save.")
+                            .font(.footnote).foregroundStyle(.red)
+                            .accessibilityIdentifier("playground.invalidNote")
+                    }
+                }
                 instructionSection
                 modelSection
                 requestSection
@@ -21,15 +28,15 @@ struct PlaygroundView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        model.save()
-                        onDone()
-                    }
-                    .accessibilityIdentifier("playground.done")
+                    Button("Done") { onDone() }
+                        .disabled(!model.validationErrors.isEmpty)
+                        .accessibilityIdentifier("playground.done")
                 }
             }
             .task { await model.load() }
+            .onDisappear { model.save() }
         }
+        .interactiveDismissDisabled(!model.validationErrors.isEmpty)
     }
 
     // MARK: System instruction
@@ -55,6 +62,7 @@ struct PlaygroundView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("playground.modelID")
+            if let error = model.modelIDError { errorText(error) }
             Button {
                 Task { await model.listModels() }
             } label: {
@@ -102,9 +110,7 @@ struct PlaygroundView: View {
 
             thinkingControl("Pass 1 thinking", selection: $model.pass1Thinking, budget: $model.pass1BudgetText)
             thinkingControl("Pass 2 thinking", selection: $model.pass2Thinking, budget: $model.pass2BudgetText)
-            if let error = model.validationErrors.first(where: { $0 != model.fpsError && $0 != model.temperatureError }) {
-                errorText(error)
-            }
+            if let error = model.thinkingError { errorText(error) }
 
             Toggle("Set temperature", isOn: $model.temperatureEnabled)
             if model.temperatureEnabled {

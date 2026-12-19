@@ -26,6 +26,27 @@ private actor RecordingPipeline: PipelineControlling {
     }
 }
 
+/// A pipeline that really starts a revision and then fails, as the real one does on a failed re-run.
+private struct FailingRerunPipeline: PipelineControlling {
+    let store: any InspectionStore
+
+    func start(run: UUID, config: GeminiRunConfig) async {}
+
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {
+        _ = try? await store.beginRevision(for: run, config: config)
+        _ = try? await store.update(run) {
+            $0.stage = .failed
+            $0.failureMessage = "Gemini rejected the request."
+        }
+    }
+
+    func updates() async -> AsyncStream<RunState> { AsyncStream { $0.finish() } }
+
+    func report(for run: UUID) async throws -> InspectionReport {
+        throw ReportPipelineError.reportNotFound(run)
+    }
+}
+
 private struct ModelListClient: GeminiClient {
     let result: Result<[String], GeminiError>
 
@@ -63,8 +84,8 @@ private struct Rig {
     }
 
     @MainActor
-    func model(client: (any GeminiClient)? = nil) -> PlaygroundViewModel {
-        PlaygroundViewModel(store: store, pipeline: pipeline, client: client, configStore: configStore)
+    func model(pipeline custom: (any PipelineControlling)? = nil, client: (any GeminiClient)? = nil) -> PlaygroundViewModel {
+        PlaygroundViewModel(store: store, pipeline: custom ?? pipeline, client: client, configStore: configStore)
     }
 
     /// A run with an upload record and a first revision.
@@ -379,6 +400,157 @@ private func finding() -> Finding {
         #expect(model.modelID == "gemini-2.5-flash")
         #expect(model.thinkingChoices.usesBudget)
         #expect(model.pass1Thinking == .unset, "selecting a model resets thinking like typing one does")
+    }
+}
+
+extension PlaygroundTests {
+    @Test func validChangesAreSavedWithoutDone() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+        model.fpsText = "2"
+        model.systemInstruction = "Only brakes."
+        model.pass2Concurrency = 5
+        let saved = rig.configStore.runConfig()
+        #expect(saved.fps == 2)
+        #expect(saved.systemInstruction == "Only brakes.")
+        #expect(saved.pass2Concurrency == 5)
+
+        // A model change that also resets thinking is saved as one valid config.
+        model.modelID = "gemini-3.5-flash-lite"
+        #expect(rig.configStore.runConfig().modelID == "gemini-3.5-flash-lite")
+        #expect(rig.configStore.runConfig().pass1Thinking == model.pass1Thinking)
+    }
+
+    @Test func invalidChangesLeaveTheLastValidSavedConfig() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+        model.fpsText = "3"
+        let valid = rig.configStore.runConfig()
+        model.fpsText = "99"
+        model.modelID = ""
+        model.temperatureEnabled = true
+        model.temperatureText = "abc"
+        #expect(rig.configStore.runConfig() == valid, "invalid settings are never persisted")
+        model.save()
+        #expect(rig.configStore.runConfig() == valid, "saving while invalid is a no-op")
+    }
+
+    @Test func savingOnDisappearWritesTheCurrentConfig() throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+        model.fpsText = "4"
+        rig.configStore.reset()
+        model.save()  // what the view's onDisappear calls
+        #expect(rig.configStore.runConfig() == model.currentConfig)
+        #expect(rig.configStore.runConfig().fps == 4)
+    }
+
+    @Test func modelIDMustBeUsableInAURLPath() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+        for bad in ["", "   ", "gemini 4", "a/b", "a:b", "gemini-4?x"] {
+            model.modelID = bad
+            #expect(model.modelIDError != nil, "\"\(bad)\" should be rejected")
+            #expect(model.currentConfig == nil)
+            #expect(model.validationErrors.contains { $0 == model.modelIDError })
+        }
+        for good in ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "models_x.1"] {
+            model.modelID = good
+            #expect(model.modelIDError == nil, "\(good) should be accepted")
+            #expect(model.currentConfig?.modelID == good)
+        }
+        model.modelID = "  gemini-4-hydrogen "
+        #expect(model.currentConfig?.modelID == "gemini-4-hydrogen")
+    }
+
+    @Test func emptyModelIDDisablesRerunAndIsNotSaved() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        _ = try await rig.seedRun()
+        let model = rig.model()
+        await model.load()
+        #expect(model.canRerun)
+        model.modelID = ""
+        #expect(!model.canRerun)
+        model.startRerun()
+        #expect(model.rerunTask == nil)
+        #expect(rig.configStore.runConfig().modelID == GeminiRunConfig().modelID)
+    }
+
+    @Test func decimalInputAcceptsCommaAndPoint() {
+        #expect(DecimalInput.parse("1,5") == 1.5)
+        #expect(DecimalInput.parse("1.5") == 1.5)
+        #expect(DecimalInput.parse(" 2 ") == 2)
+        for bad in ["abc", "1,5,2", "inf", "-inf", "nan", "", "  ", "1.5.2"] {
+            #expect(DecimalInput.parse(bad) == nil, "\"\(bad)\" should be rejected")
+        }
+    }
+
+    @Test func commaDecimalsWorkForFpsAndTemperature() {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = rig.model()
+        model.fpsText = "1,5"
+        #expect(model.fpsError == nil)
+        #expect(model.currentConfig?.fps == 1.5)
+        model.temperatureEnabled = true
+        model.temperatureText = "0,7"
+        #expect(model.temperatureError == nil)
+        #expect(model.currentConfig?.temperature == 0.7)
+        model.fpsText = "1,5,2"
+        #expect(model.fpsError != nil)
+    }
+
+    @Test func droppedFindingsAreCountedFromPass1File() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        let revision = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+        let file = Pass1Fixture(
+            rawResponse: "raw", findings: [finding()],
+            dropped: [DroppedFinding(index: 1, reason: "missing severity")])
+        try await rig.store.write(try JSONEncoder().encode(file), .pass1(revision), run: run.id)
+        let model = rig.model()
+        await model.load()
+        #expect(model.lastFindings?.count == 1)
+        #expect(model.lastDroppedCount == 1)
+    }
+
+    @Test func ignoredRerunIsReportedAsBusyNotAsTheOldFailure() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        try await rig.store.update(run.id) {
+            $0.stage = .failed
+            $0.failureMessage = "Old failure from last time."
+        }
+        // `RecordingPipeline` returns at once and leaves the state alone, like a pipeline that is
+        // already driving this run and ignores the request.
+        let model = rig.model()
+        await model.load()
+        model.startRerun()
+        await model.rerunTask?.value
+        #expect(model.rerunError == "This run is busy; try again when it finishes.")
+        #expect(!model.isRerunning)
+    }
+
+    @Test func realRerunFailureIsStillShown() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        try await rig.store.update(run.id) {
+            $0.stage = .failed
+            $0.failureMessage = "Old failure from last time."
+        }
+        let model = rig.model(pipeline: FailingRerunPipeline(store: rig.store))
+        await model.load()
+        model.startRerun()
+        await model.rerunTask?.value
+        #expect(model.rerunError == "Gemini rejected the request.")
     }
 }
 

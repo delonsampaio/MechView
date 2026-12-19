@@ -48,6 +48,22 @@ struct ThinkingChoices: Equatable {
     }
 }
 
+/// Reads `decimal` text typed on any keyboard: "1.5" or "1,5". Rejects empty text, NaN and infinity.
+enum DecimalInput {
+    static func parse(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(trimmed), value.isFinite else { return nil }
+        return value
+    }
+}
+
+/// The parts of `r<N>/pass1.json` the Playground shows (the package's own file type is internal).
+private struct Pass1FileContents: Decodable {
+    var rawResponse: String?
+    var findings: [Finding]
+    var dropped: [DroppedFinding]?
+}
+
 /// A run the Playground can re-run Pass 1 on.
 struct PlaygroundRun: Identifiable, Equatable {
     let id: UUID
@@ -68,19 +84,27 @@ struct PlaygroundCall: Equatable {
 final class PlaygroundViewModel {
     // MARK: Editable settings
 
-    var systemInstruction: String
+    // Every change saves the settings while they are valid (`settingsChanged`), so closing the sheet
+    // in any way loses nothing valid. Invalid settings are never saved: the last valid config stays.
+    var systemInstruction: String { didSet { settingsChanged() } }
     var modelID: String {
-        didSet { if modelID != oldValue { normalizeThinking() } }
+        didSet {
+            if modelID != oldValue { normalizeThinking() }
+            settingsChanged()
+        }
     }
-    var fpsText: String
-    var pass1Thinking: ThinkingConfig
-    var pass2Thinking: ThinkingConfig
+    var fpsText: String { didSet { settingsChanged() } }
+    var pass1Thinking: ThinkingConfig { didSet { settingsChanged() } }
+    var pass2Thinking: ThinkingConfig { didSet { settingsChanged() } }
     var temperatureEnabled: Bool {
-        didSet { if temperatureEnabled, temperatureText.isEmpty { temperatureText = "1.0" } }
+        didSet {
+            if temperatureEnabled, temperatureText.isEmpty { temperatureText = "1.0" }
+            settingsChanged()
+        }
     }
-    var temperatureText: String
-    var mediaResolution: MediaResolution?
-    var pass2Concurrency: Int
+    var temperatureText: String { didSet { settingsChanged() } }
+    var mediaResolution: MediaResolution? { didSet { settingsChanged() } }
+    var pass2Concurrency: Int { didSet { settingsChanged() } }
 
     // MARK: Models
 
@@ -168,10 +192,19 @@ final class PlaygroundViewModel {
 
     // MARK: Validation
 
-    private var parsedFPS: Double? { Double(fpsText.trimmingCharacters(in: .whitespaces)) }
+    private var parsedFPS: Double? { DecimalInput.parse(fpsText) }
+
+    /// Model ids go into the request URL path, so only `[A-Za-z0-9._-]` is allowed.
+    var modelIDError: String? {
+        let id = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }) else {
+            return "Model ID must use only letters, digits, dots, dashes and underscores."
+        }
+        return nil
+    }
 
     var fpsError: String? {
-        guard let fps = parsedFPS, fps.isFinite, fps > 0, fps <= 24 else {
+        guard let fps = parsedFPS, fps > 0, fps <= 24 else {
             return "Frames per second must be a number above 0 and at most 24."
         }
         return nil
@@ -179,15 +212,14 @@ final class PlaygroundViewModel {
 
     var temperatureError: String? {
         guard temperatureEnabled else { return nil }
-        guard let value = Double(temperatureText.trimmingCharacters(in: .whitespaces)),
-              value.isFinite, value >= 0, value <= 2 else {
+        guard let value = DecimalInput.parse(temperatureText), value >= 0, value <= 2 else {
             return "Temperature must be a number from 0 to 2."
         }
         return nil
     }
 
-    /// Problems with the thinking or concurrency settings, from `GeminiRunConfig.validate()`.
-    private var configError: String? {
+    /// A thinking or concurrency setting the model does not accept, from `GeminiRunConfig.validate()`.
+    var thinkingError: String? {
         guard fpsError == nil else { return nil }  // shown on its own line
         let probe = GeminiRunConfig(
             modelID: modelID, fps: parsedFPS ?? 1, pass1Thinking: pass1Thinking, pass2Thinking: pass2Thinking,
@@ -200,12 +232,12 @@ final class PlaygroundViewModel {
         }
     }
 
-    var validationErrors: [String] { [fpsError, temperatureError, configError].compactMap { $0 } }
+    var validationErrors: [String] { [modelIDError, fpsError, temperatureError, thinkingError].compactMap { $0 } }
 
     /// The settings on screen as a `Sendable` value, or `nil` while any of them is invalid.
     var currentConfig: GeminiRunConfig? {
         guard validationErrors.isEmpty, let fps = parsedFPS else { return nil }
-        let temperature = temperatureEnabled ? Double(temperatureText.trimmingCharacters(in: .whitespaces)) : nil
+        let temperature = temperatureEnabled ? DecimalInput.parse(temperatureText) : nil
         return GeminiRunConfig(
             modelID: modelID.trimmingCharacters(in: .whitespacesAndNewlines),
             fps: fps,
@@ -238,6 +270,8 @@ final class PlaygroundViewModel {
     func save() {
         if let config = currentConfig { configStore.save(config) }
     }
+
+    private func settingsChanged() { save() }
 
     // MARK: Model list
 
@@ -311,13 +345,10 @@ final class PlaygroundViewModel {
         lastRevision = revision
 
         if let data = try? await store.read(.pass1(revision), run: run) {
-            if let decoded = try? Pass1Decoder.decode(data) {
-                lastFindings = decoded.findings
-                lastDroppedCount = decoded.dropped.count
-            }
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let raw = json["rawResponse"] as? String {
-                lastRawResponse = Redactor.redact(text: raw)
+            if let file = try? JSONDecoder().decode(Pass1FileContents.self, from: data) {
+                lastFindings = file.findings
+                lastDroppedCount = file.dropped?.count ?? 0
+                lastRawResponse = file.rawResponse.map { Redactor.redact(text: $0) }
             }
         }
         if let data = try? await store.read(.pass1Call(revision), run: run),
@@ -361,7 +392,9 @@ final class PlaygroundViewModel {
         rerunError = nil
         rerunStatus = "Starting\u{2026}"
         let pipeline = pipeline
+        let store = store
         rerunTask = Task.detached { [weak self] in
+            let before = try? await store.state(for: run)
             let stream = await pipeline.updates()
             let watcher = Task { [weak self] in
                 for await state in stream where state.id == run {
@@ -370,7 +403,7 @@ final class PlaygroundViewModel {
             }
             await pipeline.rerunPass1(run: run, config: config)
             watcher.cancel()
-            await self?.finishRerun(run: run)
+            await self?.finishRerun(run: run, before: before)
         }
     }
 
@@ -379,10 +412,16 @@ final class PlaygroundViewModel {
         rerunStatus = RunViewModel.statusText(for: state.stage)
     }
 
-    private func finishRerun(run: UUID) async {
-        if let state = try? await store.state(for: run), state.stage == .failed {
-            let message = state.failureMessage ?? ""
-            rerunError = Redactor.redact(text: message.isEmpty ? "The re-run failed." : message)
+    private func finishRerun(run: UUID, before: RunState?) async {
+        if let state = try? await store.state(for: run) {
+            if let before, before.revision == state.revision, before.stage == state.stage {
+                // A real re-run always starts a new revision. The pipeline ignores a request while it
+                // is already driving this run, so the old failure must not pass as this run's result.
+                rerunError = "This run is busy; try again when it finishes."
+            } else if state.stage == .failed {
+                let message = state.failureMessage ?? ""
+                rerunError = Redactor.redact(text: message.isEmpty ? "The re-run failed." : message)
+            }
         }
         isRerunning = false
         rerunStatus = nil
