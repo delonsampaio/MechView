@@ -20,4 +20,21 @@ public enum Redactor {
         components.queryItems = items.map { $0.name.lowercased() == "key" ? URLQueryItem(name: $0.name, value: mask) : $0 }
         return components.url ?? url
     }
+
+    /// Masks API keys in free text such as an HTTP error body: `key=` values, Google API key
+    /// literals (`AIza...`), `x-goog-api-key` values and bearer tokens.
+    public static func redact(text: String) -> String {
+        var result = text
+        for (pattern, template) in textPatterns {
+            result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        return result
+    }
+
+    private static let textPatterns: [(String, String)] = [
+        ("(?i)(x-goog-api-key\"?\\s*[:=]\\s*\"?)[^\"\\s,}&]+", "$1\(mask)"),
+        ("(?i)\\b(key=)[^&\\s\"']+", "$1\(mask)"),
+        ("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1\(mask)"),
+        ("AIza[0-9A-Za-z_-]{10,}", mask),
+    ]
 }

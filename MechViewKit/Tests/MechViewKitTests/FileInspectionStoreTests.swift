@@ -159,6 +159,60 @@ struct FileInspectionStoreTests {
         }
     }
 
+    @Test func fiftyConcurrentUpdatesLoseNoChange() async throws {
+        try await withTempDir { dir in
+            let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
+            let run = try await store.createRun(copying: try makeSource(in: dir), durationSeconds: 60)
+
+            let results = try await withThrowingTaskGroup(of: Int.self) { group in
+                for _ in 0..<50 {
+                    group.addTask {
+                        let state = try await store.update(run.id) { $0.findingCount = ($0.findingCount ?? 0) + 1 }
+                        return try #require(state.findingCount)
+                    }
+                }
+                var seen: [Int] = []
+                for try await value in group { seen.append(value) }
+                return seen
+            }
+
+            #expect(try await store.state(for: run.id).findingCount == 50)
+            // Each call saw a distinct count: no two updates read the same state.
+            #expect(Set(results) == Set(1...50))
+        }
+    }
+
+    @Test func updateKeepsUnrelatedFieldsAndNeverLowersRevision() async throws {
+        try await withTempDir { dir in
+            let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
+            let stale = try await store.createRun(copying: try makeSource(in: dir), durationSeconds: 60)
+            #expect(try await store.beginRevision(for: stale.id, config: GeminiRunConfig()) == 1)
+
+            // A change closure that tries to roll the revision back is not obeyed.
+            let updated = try await store.update(stale.id) {
+                $0.stage = .uploaded
+                $0.revision = 0
+            }
+            #expect(updated.revision == 1)
+            #expect(updated.stage == .uploaded)
+            #expect(try await store.state(for: stale.id) == updated)
+
+            // A stale whole-state save still never lowers the revision.
+            try await store.save(stale)
+            #expect(try await store.state(for: stale.id).revision == 1)
+        }
+    }
+
+    @Test func updateOfMissingRunThrows() async throws {
+        try await withTempDir { dir in
+            let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
+            let missing = UUID()
+            await #expect(throws: InspectionStoreError.runNotFound(missing)) {
+                _ = try await store.update(missing) { $0.stage = .failed }
+            }
+        }
+    }
+
     @Test func staleStateSaveNeverRollsRevisionBack() async throws {
         try await withTempDir { dir in
             let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))

@@ -54,7 +54,10 @@ public struct GeminiRESTClient: GeminiClient {
         finalize.httpMethod = "POST"
         finalize.setValue("0", forHTTPHeaderField: "X-Goog-Upload-Offset")
         finalize.setValue("upload, finalize", forHTTPHeaderField: "X-Goog-Upload-Command")
-        let (data, _, _) = try await perform(finalize, authorize: false, uploadFile: url)
+        // Never retried here: a retry would restart from byte 0 on a session that may have received
+        // part of the file, and the server's answer to that is unverified. The pipeline's own retry
+        // starts a fresh upload (no record has been saved yet at this point).
+        let (data, _, _) = try await perform(finalize, authorize: false, uploadFile: url, retryTransient: false)
         do {
             return try JSONDecoder().decode(WrappedFile.self, from: data).file.model
         } catch {
@@ -79,12 +82,20 @@ public struct GeminiRESTClient: GeminiClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         let (data, _, log) = try await perform(request, authorize: true)
-        guard let reply = try? JSONDecoder().decode(GenerateReply.self, from: data),
-              let parts = reply.candidates?.first?.content?.parts else {
+        guard let reply = try? JSONDecoder().decode(GenerateReply.self, from: data) else {
             throw GeminiError.malformedResponse
         }
-        let texts = parts.filter { $0.thought != true }.compactMap(\.text)
-        guard !texts.isEmpty else { throw GeminiError.malformedResponse }
+        if let blockReason = reply.promptFeedback?.blockReason, !blockReason.isEmpty {
+            throw GeminiError.blocked(blockReason)
+        }
+        let candidate = reply.candidates?.first
+        let texts = (candidate?.content?.parts ?? []).filter { $0.thought != true }.compactMap(\.text)
+        guard !texts.isEmpty else {
+            if let finish = candidate?.finishReason, !finish.isEmpty, finish != "STOP" {
+                throw GeminiError.blocked(finish)
+            }
+            throw GeminiError.malformedResponse
+        }
         return GeminiResponse(text: texts.joined(), rawJSON: data, log: log)
     }
 
@@ -113,11 +124,13 @@ public struct GeminiRESTClient: GeminiClient {
         return url
     }
 
-    /// Sends with retry (429 and 5xx, up to 3 retries) and maps failures to `GeminiError`.
+    /// Sends with retry (429 and 5xx, up to 3 retries unless `retryTransient` is false) and maps
+    /// failures to `GeminiError`.
     private func perform(
         _ original: URLRequest,
         authorize: Bool,
-        uploadFile: URL? = nil
+        uploadFile: URL? = nil,
+        retryTransient: Bool = true
     ) async throws -> (Data, HTTPURLResponse, CallLog) {
         var request = authorize ? try await authorizer.authorize(original) : original
         // A request's own timeoutInterval (default 60 s) can override the session's, so set it
@@ -146,7 +159,7 @@ public struct GeminiRESTClient: GeminiClient {
             }
 
             let retryable = status == 429 || (500..<600).contains(status)
-            if retryable && attempt < Self.maxRetries {
+            if retryTransient && retryable && attempt < Self.maxRetries {
                 let fallback = Duration.seconds(1 << attempt)
                 // Seconds only; non-numeric, negative or non-finite values (including HTTP-dates)
                 // fall back to the doubling schedule, and huge values are clamped.
@@ -158,10 +171,16 @@ public struct GeminiRESTClient: GeminiClient {
                 continue
             }
 
+            let body = Self.snippet(data)
             switch status {
+            // An invalid AI Studio key comes back as 400, not 401/403.
+            case 400 where Self.isInvalidKey(data): throw GeminiError.unauthorized
+            // A 403 about a file (gone, or owned by another key) is kept with its message so the
+            // pipeline can drop the stale upload record; any other 403 is a key problem.
+            case 403 where body.localizedCaseInsensitiveContains("file"): throw GeminiError.http(status, body)
             case 401, 403: throw GeminiError.unauthorized
             case 429: throw GeminiError.quotaExhausted
-            default: throw GeminiError.http(status, Self.snippet(data))
+            default: throw GeminiError.http(status, body)
             }
         }
     }
@@ -182,8 +201,22 @@ public struct GeminiRESTClient: GeminiClient {
         )
     }
 
+    /// The first 500 characters of an error body with any key material masked. Redaction runs
+    /// first so a key cut in half by the length limit cannot slip through unmasked.
     private static func snippet(_ data: Data) -> String {
-        String(String(decoding: data, as: UTF8.self).prefix(500))
+        String(Redactor.redact(text: String(decoding: data, as: UTF8.self)).prefix(500))
+    }
+
+    /// True for the 400 body Gemini sends for a bad key: error `status` or `details[].reason`
+    /// `API_KEY_INVALID`, or a message saying "API key not valid".
+    private static func isInvalidKey(_ data: Data) -> Bool {
+        if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data), let error = envelope.error {
+            if error.status == "API_KEY_INVALID" { return true }
+            if error.details?.contains(where: { $0.reason == "API_KEY_INVALID" }) == true { return true }
+            if error.message?.localizedCaseInsensitiveContains("API key not valid") == true { return true }
+            return false
+        }
+        return String(decoding: data, as: UTF8.self).localizedCaseInsensitiveContains("API key not valid")
     }
 }
 
@@ -216,8 +249,23 @@ private struct GenerateReply: Decodable {
         var thought: Bool?
     }
     struct Content: Decodable { var parts: [Part]? }
-    struct Candidate: Decodable { var content: Content? }
+    struct Candidate: Decodable {
+        var content: Content?
+        var finishReason: String?
+    }
+    struct PromptFeedback: Decodable { var blockReason: String? }
     var candidates: [Candidate]?
+    var promptFeedback: PromptFeedback?
+}
+
+private struct ErrorEnvelope: Decodable {
+    struct Detail: Decodable { var reason: String? }
+    struct Body: Decodable {
+        var message: String?
+        var status: String?
+        var details: [Detail]?
+    }
+    var error: Body?
 }
 
 private struct ModelList: Decodable {

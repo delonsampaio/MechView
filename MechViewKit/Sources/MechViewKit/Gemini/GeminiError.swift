@@ -10,6 +10,9 @@ public enum GeminiError: Error, Equatable, LocalizedError {
     case fileFailed(String)
     case malformedResponse
     case timedOut
+    /// Gemini answered but gave no usable text: the prompt was blocked (`promptFeedback.blockReason`)
+    /// or generation stopped early (`finishReason` other than STOP). Carries the reason code only.
+    case blocked(String)
 
     public var errorDescription: String? {
         switch self {
@@ -29,6 +32,10 @@ public enum GeminiError: Error, Equatable, LocalizedError {
             return "Gemini sent a response the app could not understand."
         case .timedOut:
             return "The request to Gemini timed out."
+        case .blocked(let reason):
+            return reason == "MAX_TOKENS"
+                ? "Gemini ran out of output room before it finished (MAX_TOKENS). Try a lower thinking level."
+                : "Gemini did not return an answer (\(reason)). Try again, or adjust the video or prompt."
         }
     }
 }

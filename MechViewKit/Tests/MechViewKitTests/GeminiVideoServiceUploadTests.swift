@@ -159,4 +159,42 @@ private struct Fixture {
         #expect(state.failedStage == nil)
         #expect(state.failureMessage == nil)
     }
+
+    @Test func savedRecordMissingOnServerIsUploadedAgainOnce() async throws {
+        for status in [403, 404] {
+            let f = try await Fixture()
+            // A crash left a fresh record that was never polled to active.
+            try await f.store.update(f.run) {
+                $0.stage = .uploading
+                $0.upload = UploadRecord(
+                    name: "files/gone", uri: "https://example.test/files/gone", mimeType: "video/mp4",
+                    uploadedAt: t0, isActive: false)
+            }
+            let client = FakeGeminiClient(fileResponses: [.failure(GeminiError.http(status, "File not found"))])
+
+            let record = try await f.service(client).ensureUpload(run: f.run, compressedURL: f.compressedURL)
+
+            #expect(await client.uploadCount == 1, "HTTP \(status)")
+            #expect(record.name == "files/abc")
+            #expect(record.isActive)
+            let state = try await f.store.state(for: f.run)
+            #expect(state.upload == record)
+            #expect(state.stage == .uploaded)
+        }
+    }
+
+    @Test func otherPollErrorsKeepTheSavedRecord() async throws {
+        let f = try await Fixture()
+        try await f.store.update(f.run) {
+            $0.stage = .uploading
+            $0.upload = UploadRecord(
+                name: "files/gone", uri: "u", mimeType: "video/mp4", uploadedAt: t0, isActive: false)
+        }
+        let client = FakeGeminiClient(fileResponses: [.failure(GeminiError.http(500, "boom"))])
+        await #expect(throws: GeminiError.http(500, "boom")) {
+            _ = try await f.service(client).ensureUpload(run: f.run, compressedURL: f.compressedURL)
+        }
+        #expect(await client.uploadCount == 0)
+        #expect(try await f.store.state(for: f.run).upload?.name == "files/gone")
+    }
 }

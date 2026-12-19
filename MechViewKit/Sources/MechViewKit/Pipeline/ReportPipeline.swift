@@ -123,8 +123,9 @@ public actor ReportPipeline {
         }
 
         if state.stage == .failed || newRevision {
+            let resumeStage = Self.stage(forRank: completed)
             try await mutate(run) {
-                $0.stage = Self.stage(forRank: completed)
+                $0.stage = resumeStage
                 $0.failedStage = nil
                 $0.failureMessage = nil
             }
@@ -235,13 +236,11 @@ public actor ReportPipeline {
 
     // MARK: State
 
-    /// Re-reads the state right before saving and changes only what `change` touches, then
-    /// tells every subscriber. Never saves a copy read before a long call.
+    /// Changes only what `change` touches in one atomic store update, then tells every
+    /// subscriber. Never saves a copy read before a long call.
     @discardableResult
-    private func mutate(_ run: UUID, _ change: (inout RunState) -> Void) async throws -> RunState {
-        var state = try await store.state(for: run)
-        change(&state)
-        try await store.save(state)
+    private func mutate(_ run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        let state = try await store.update(run, change)
         publish(state)
         return state
     }

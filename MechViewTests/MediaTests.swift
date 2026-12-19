@@ -172,6 +172,93 @@ struct MediaTests {
         }
     }
 
+    @Test func frameAtEndWhenAudioOutlastsVideoDoesNotThrow() async throws {
+        // The audio track runs 1 s past the last video frame, so the container is longer than the
+        // video track and the last decodable time must come from the video track's own end.
+        let spec = ClipSpec(width: 1080, height: 1920, rotation: 0, lateBottomRightWhite: true, audioSeconds: 3.0)
+        let clip = try await TestClips.make(spec)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let asset = AVURLAsset(url: clip)
+        let videoEnd = try await #require(asset.loadTracks(withMediaType: .video).first).load(.timeRange).end.seconds
+        let containerEnd = try await asset.load(.duration).seconds
+        #expect(containerEnd > videoEnd + 0.5, "the clip really has audio past the video (\(containerEnd) vs \(videoEnd))")
+
+        let source = try await FrameExtractorFactory().frames(for: clip)
+        for time in [videoEnd, containerEnd, containerEnd + 5, Double.infinity] {
+            let image = try DecodedImage(jpeg: try await source.jpegFrame(atSeconds: time))
+            #expect(image.quadrantColours[3] == .white, "t=\(time)")
+            #expect(image.quadrantColours[0] == .red, "t=\(time)")
+        }
+    }
+
+    @Test func clampedTimeKeepsRequestsInsideTheVideo() {
+        let end = 10.0, interval = 0.1
+        func clamp(_ t: Double, end: Double = end, interval: Double = interval) -> Double {
+            FrameExtractor.clampedTime(seconds: t, end: end, frameInterval: interval)
+        }
+        for t in [Double.nan, -1, -Double.infinity, 0] { #expect(clamp(t) == 0, "t=\(t)") }
+        for t in [end, end + 5, Double.infinity] { #expect(abs(clamp(t) - 9.9) < 1e-9, "t=\(t)") }
+        #expect(clamp(4.25) == 4.25)
+        #expect(abs(clamp(9.9) - 9.9) < 1e-9)
+        // A clip shorter than one frame has nothing before its end to ask for.
+        #expect(clamp(0.5, end: 0.05) == 0)
+        #expect(clamp(0.5, end: 0) == 0)
+        // A missing or broken frame interval falls back to 1/30.
+        for bad: Double in [0, .nan, -1, .infinity] {
+            #expect(abs(clamp(end, interval: bad) - (10 - 1.0 / 30)) < 1e-9, "interval=\(bad)")
+        }
+    }
+
+    private struct ImageFailure: Error {}
+
+    private final class ImageRequests: @unchecked Sendable {
+        private let lock = NSLock()
+        private var times: [Double] = []
+        var seconds: [Double] { lock.withLock { times } }
+        func record(_ time: CMTime) { lock.withLock { times.append(time.seconds) } }
+    }
+
+    private static func probe(
+        at seconds: Double, failing: @escaping @Sendable (Int) -> Error?
+    ) async -> (result: Result<Void, Error>, times: [Double]) {
+        let requests = ImageRequests()
+        let image = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+        do {
+            _ = try await FrameExtractor.image(atSeconds: seconds, end: 10, frameInterval: 0.1) { time in
+                requests.record(time)
+                if let error = failing(requests.seconds.count) { throw error }
+                return image
+            }
+            return (.success(()), requests.seconds)
+        } catch {
+            return (.failure(error), requests.seconds)
+        }
+    }
+
+    @Test func endOfClipFailureRetriesThreeFramesBeforeTheEnd() async throws {
+        let (result, times) = await Self.probe(at: 99) { $0 == 1 ? ImageFailure() : nil }
+        #expect(throws: Never.self) { try result.get() }
+        #expect(times.count == 2)
+        #expect(abs(times[0] - 9.9) < 0.002)
+        #expect(abs(times[1] - 9.7) < 0.002)
+
+        // The retry failing too surfaces its error.
+        let (second, _) = await Self.probe(at: 99) { _ in ImageFailure() }
+        #expect(throws: ImageFailure.self) { try second.get() }
+    }
+
+    @Test func midClipFailureIsNotRetriedAndCancellationNeverIs() async throws {
+        let (mid, midTimes) = await Self.probe(at: 4) { _ in ImageFailure() }
+        #expect(throws: ImageFailure.self) { try mid.get() }
+        #expect(midTimes == [4])
+
+        let (cancelled, cancelledTimes) = await Self.probe(at: 99) { _ in CancellationError() }
+        #expect(throws: CancellationError.self) { try cancelled.get() }
+        #expect(cancelledTimes.count == 1)
+    }
+
     @Test func durationLoadsFromClip() async throws {
         let clip = try await TestClips.make(ClipSpec(width: 1080, height: 1920, rotation: 0))
         defer { try? FileManager.default.removeItem(at: clip) }

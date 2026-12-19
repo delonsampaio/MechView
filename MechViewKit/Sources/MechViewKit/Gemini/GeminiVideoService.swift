@@ -45,16 +45,13 @@ public enum GeminiVideoServiceError: Error, Equatable, LocalizedError {
 // MARK: - State
 
 extension GeminiVideoService {
-    /// Re-reads the state right before saving and changes only what `change` touches. Every
-    /// save in this service goes through here: a long network call can finish after another
-    /// writer (a revision bump, the Home summary) changed the state, and a copy read before
-    /// the call would write those fields back stale.
+    /// Every save in this service goes through the store's atomic `update`: a long network call
+    /// can finish after another writer (a revision bump, the Home summary) changed the state, and
+    /// a copy read before the call, or a read and a save with a suspension between them, would
+    /// write those fields back stale.
     @discardableResult
-    func mutateState(run: UUID, _ change: (inout RunState) -> Void) async throws -> RunState {
-        var state = try await store.state(for: run)
-        change(&state)
-        try await store.save(state)
-        return state
+    func mutateState(run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        try await store.update(run, change)
     }
 }
 
@@ -65,6 +62,7 @@ extension GeminiVideoService {
     ///
     /// - A fresh, active record is returned as is (no network call).
     /// - A fresh record that is not yet active (a crash while polling) only resumes polling.
+    /// - A fresh record the server answers 403 or 404 for is dropped and uploaded again, once.
     /// - A stale or missing record uploads again. The record is saved with stage `.uploading`
     ///   straight after the upload finalizes, before any polling.
     ///
@@ -75,7 +73,13 @@ extension GeminiVideoService {
 
         if let existing = state.upload, UploadPolicy.isFresh(existing, now: now()) {
             if existing.isActive { return existing }
-            return try await finishUpload(of: existing, run: run)
+            do {
+                return try await finishUpload(of: existing, run: run)
+            } catch GeminiError.http(let status, _) where status == 403 || status == 404 {
+                // The server no longer has (or no longer lets this key see) the file: forget the
+                // record and upload once more in this call.
+                try await mutateState(run: run) { $0.upload = nil }
+            }
         }
 
         let file = try await client.uploadFile(
@@ -119,9 +123,12 @@ extension GeminiVideoService {
                 timeout: pollTimeout,
                 sleep: sleep
             )
-            var done = record
-            done.uri = active.uri.isEmpty ? record.uri : active.uri
-            done.isActive = true
+            let done = {
+                var done = record
+                done.uri = active.uri.isEmpty ? record.uri : active.uri
+                done.isActive = true
+                return done
+            }()
             try await mutateState(run: run) { state in
                 state.upload = done
                 state.stage = .uploaded
@@ -174,12 +181,28 @@ extension GeminiVideoService {
         }
 
         let body = try PromptBuilder.pass1Body(config: config, fileURI: upload.uri, mimeType: upload.mimeType)
-        let response = try await client.generate(model: config.modelID, body: body)
+        let response: GeminiResponse
+        do {
+            response = try await client.generate(model: config.modelID, body: body)
+        } catch let error as GeminiError {
+            if case .http(let status, let message) = error, status == 403 || status == 404,
+               message.localizedCaseInsensitiveContains("file") {
+                // The uploaded file is gone or not visible to this key: a retry must upload again
+                // instead of failing until the record expires.
+                try await mutateState(run: run) { $0.upload = nil }
+            }
+            throw error
+        }
         let decoded = try Pass1Decoder.decode(Data(response.text.utf8))
 
         let findings = FindingSorter.sorted(
             FindingSorter.assigningIDs(decoded.findings, videoDuration: state.durationSeconds))
 
+        // Pass 2 results, frames, annotated images and the report of this revision belong to its
+        // previous Pass 1 (a resume after a lost `pass1.json`): drop them so they cannot attach to
+        // the new findings, and record the config this Pass 1 actually used.
+        try await store.removeDerivedFiles(revision: revision, run: run)
+        try await store.write(try Self.fileEncoder.encode(config), .config(revision), run: run)
         let file = Pass1File(rawResponse: response.text, findings: findings, dropped: decoded.dropped)
         try await store.write(try Self.fileEncoder.encode(file), .pass1(revision), run: run)
 
@@ -249,8 +272,8 @@ extension GeminiVideoService {
     /// storage failures throw.
     ///
     /// At most `config.pass2Concurrency` findings run at once (a sliding window: the next one
-    /// starts when one finishes). Findings with a clean `pass2/<id>.json` (no `error`) are not
-    /// called again. The run moves to `.pass2Done` only when no outcome has an error.
+    /// starts when one finishes). Findings with a clean `pass2/<id>.json` (no `error`) and a stored
+    /// `frames/<id>.jpg` are not called again. The run moves to `.pass2Done` only when no outcome has an error.
     public func runPass2(
         run: UUID,
         revision: Int,
@@ -258,6 +281,8 @@ extension GeminiVideoService {
         config: GeminiRunConfig,
         frames: FrameProviding
     ) async throws -> [Pass2Outcome] {
+        // An empty list would otherwise skip every cancellation check below.
+        try Task.checkCancellation()
         let cache = FrameCache(frames: frames)
         let cap = max(1, config.pass2Concurrency)
         var outcomes = [Pass2Outcome?](repeating: nil, count: findings.count)
@@ -317,7 +342,9 @@ extension GeminiVideoService {
 
         if let data = try await store.read(.pass2(revision, finding.id), run: run),
            let saved = try? JSONDecoder().decode(Pass2File.self, from: data),
-           saved.error == nil {
+           saved.error == nil,
+           // The report needs the frame the box belongs to: without it the finding is redone.
+           try await store.read(.frame(revision, finding.id), run: run) != nil {
             return saved.outcome(findingID: finding.id)
         }
 
@@ -378,7 +405,9 @@ extension GeminiVideoService {
 
     /// Turns a per-finding failure into text. Cancellation is not a failure: it propagates.
     private func describe(_ error: Error) throws -> String {
-        if error is CancellationError || Task.isCancelled { throw CancellationError() }
+        if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
+            throw CancellationError()
+        }
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }

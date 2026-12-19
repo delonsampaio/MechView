@@ -40,6 +40,8 @@ struct ClipSpec: Sendable, CustomTestStringConvertible {
     /// How far the container (`endSession`) runs past the last frame's presentation time.
     var containerExtraSeconds = 0.0
     var framesPerSecond = 10
+    /// When set, the clip gets a silent AAC audio track this long (it may outlast the video).
+    var audioSeconds: Double?
 
     var testDescription: String { "\(width)x\(height) rot \(rotation)" }
 
@@ -100,6 +102,18 @@ enum TestClips {
                 kCVPixelBufferHeightKey as String: spec.height,
             ])
         writer.add(input)
+        var audioInput: AVAssetWriterInput?
+        if spec.audioSeconds != nil {
+            let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVNumberOfChannelsKey: 1,
+                AVSampleRateKey: audioSampleRate,
+                AVEncoderBitRateKey: 64_000,
+            ])
+            audio.expectsMediaDataInRealTime = false
+            writer.add(audio)
+            audioInput = audio
+        }
         guard writer.startWriting() else {
             throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "startWriting")
         }
@@ -108,6 +122,19 @@ enum TestClips {
         let early = try pixelBuffer(spec, bottomRight: .yellow)
         let late = spec.lateBottomRightWhite ? try pixelBuffer(spec, bottomRight: .white) : early
         let frameCount = Int(spec.seconds * Double(spec.framesPerSecond))
+        // Audio goes in one frame period at a time, interleaved with the video, so the writer
+        // never waits on one input while the other runs far ahead.
+        let audioChunks = Int((spec.audioSeconds ?? 0) * Double(spec.framesPerSecond))
+        let chunkSamples = audioSampleRate / spec.framesPerSecond
+        var audioWritten = 0
+        func appendAudioChunk(_ audio: AVAssetWriterInput) async throws {
+            while !audio.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            let buffer = try silentAudioBuffer(startSample: audioWritten * chunkSamples, count: chunkSamples)
+            guard audio.append(buffer) else {
+                throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "append audio")
+            }
+            audioWritten += 1
+        }
         for index in 0..<frameCount {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
             let buffer = index < frameCount / 2 ? early : late
@@ -115,14 +142,54 @@ enum TestClips {
             guard adaptor.append(buffer, withPresentationTime: time) else {
                 throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "append")
             }
+            if let audioInput, audioWritten < audioChunks { try await appendAudioChunk(audioInput) }
         }
         input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(seconds: spec.seconds + spec.containerExtraSeconds, preferredTimescale: 600))
+        if let audioInput {
+            while audioWritten < audioChunks { try await appendAudioChunk(audioInput) }
+            audioInput.markAsFinished()
+        }
+        let sessionEnd = max(spec.seconds + spec.containerExtraSeconds, spec.audioSeconds ?? 0)
+        writer.endSession(atSourceTime: CMTime(seconds: sessionEnd, preferredTimescale: 600))
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "finishWriting")
         }
         return url
+    }
+
+    private static let audioSampleRate = 44_100
+
+    /// `count` samples of 16-bit mono silence starting at `startSample`.
+    private static func silentAudioBuffer(startSample: Int, count: Int) throws -> CMSampleBuffer {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Float64(audioSampleRate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+            mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0,
+            magicCookie: nil, extensions: nil, formatDescriptionOut: &format) == noErr, let format else {
+            throw TestClipError.pixelBuffer
+        }
+        let byteCount = count * 2
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: byteCount, blockAllocator: nil,
+            customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
+            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == kCMBlockBufferNoErr, let block,
+              CMBlockBufferFillDataBytes(
+                with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: byteCount) == kCMBlockBufferNoErr
+        else { throw TestClipError.pixelBuffer }
+        var sample: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: count,
+            presentationTimeStamp: CMTime(value: CMTimeValue(startSample), timescale: CMTimeScale(audioSampleRate)),
+            packetDescriptions: nil, sampleBufferOut: &sample) == noErr, let sample else {
+            throw TestClipError.pixelBuffer
+        }
+        return sample
     }
 
     /// A BGRA buffer: red top-left, green top-right, blue bottom-left, `bottomRight` bottom-right.

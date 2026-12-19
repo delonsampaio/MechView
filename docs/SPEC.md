@@ -76,7 +76,7 @@ compressed.mp4        1280x720 export
 state.json            single source of truth: schemaVersion, stage, upload {name, uri, uploadedAt, state},
                       current revision number, errors
 r<N>/                 one folder per Pass 1 run ("revision")
-  config.json         model, fps, thinking, prompt hash that produced this revision
+  config.json         the full run config that produced this revision (model, fps, thinking, temperature, mediaResolution, Pass 2 concurrency, tools, and the whole system instruction text, not a hash)
   pass1.json          {"rawResponse": <model text>, "findings": [Finding, sorted, ids f1...], "dropped": [{"index", "reason"}]}
   report.json         the versioned InspectionReport for this revision
   frames/<id>.jpg     the JPEG sent to Pass 2 that the box belongs to
@@ -113,7 +113,7 @@ Store `uri` and `uploadedAt`. Files expire at 48 h (confirmed). Limits: 2 GB per
 
 Config (all editable in the Playground):
 - **Model ID:** default `gemini-4-hydrogen`; fallback `gemini-3.5-flash-lite`. Free-tier availability of Hydrogen is **[UNVERIFIED]** (Gemini says yes; Claude found no official list). The Playground has a "List models" button (`GET /v1beta/models`) to see what the key can use.
-- **Thinking:** a `ThinkingConfig` enum, never both fields, validated per model family. Gemini 4: `thinkingLevel` ∈ `low | medium | high | xhigh` (default high; **never** `minimal`, **never** `thinkingBudget`, either gives 400). Gemini 3.x: `minimal | low | medium | high` (no `xhigh`). Pass 1 default `medium`, Pass 2 default `low`. Gemini 3.x: `thinkingLevel`. Gemini 2.5 (legacy, deprecated for new projects): `thinkingBudget`.
+- **Thinking:** a `ThinkingConfig` enum, never both fields, validated per model family. Gemini 4: `thinkingLevel` ∈ `low | medium | high | xhigh` (Gemini 4's own default is high; MechView's defaults are Pass 1 medium and Pass 2 low; **never** `minimal`, **never** `thinkingBudget`, either gives 400). Gemini 3.x: `minimal | low | medium | high` (no `xhigh`). Gemini 3.x: `thinkingLevel`. Gemini 2.5 (legacy, deprecated for new projects): `thinkingBudget`.
 - **Temperature:** optional, **omitted by default**. Gemini reports Gemini 4 ignores it under reasoning; Claude could only confirm this for Gemini 4 Neon **[UNVERIFIED for Hydrogen]**. Do not rely on it for determinism.
 - **`mediaResolution`:** optional, unset by default; encoded as `MEDIA_RESOLUTION_LOW|MEDIUM|HIGH`. (Video costs roughly 70 tokens/frame at LOW and 258–280 at default/HIGH, plus ~25–32 audio tokens/s.)
 - **Structured output:** `responseMimeType: application/json` plus `responseJsonSchema` (current standard; standard JSON Schema, `["string","null"]` for nullable). Never send `responseSchema` in the same request. Agentic video understanding stays off (static mode only).

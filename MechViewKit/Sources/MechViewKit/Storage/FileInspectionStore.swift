@@ -55,6 +55,18 @@ public actor FileInspectionStore: InspectionStore {
         try saveState(state)
     }
 
+    /// Read, change and write with no suspension point in between (the body is synchronous,
+    /// so the actor cannot be re-entered).
+    @discardableResult
+    public func update(_ run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        var state = try loadState(run)
+        change(&state)
+        // `change` may not roll the revision back or move the run to another id.
+        state.id = run
+        try saveState(state)
+        return try loadState(run)
+    }
+
     public func write(_ data: Data, _ file: RunFile, run: UUID) async throws {
         try writeData(data, to: url(for: file, run: run))
     }
@@ -63,6 +75,16 @@ public actor FileInspectionStore: InspectionStore {
         let url = url(for: file, run: run)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try Data(contentsOf: url)
+    }
+
+    public func removeDerivedFiles(revision: Int, run: UUID) async throws {
+        let folder = url(for: .config(revision), run: run).deletingLastPathComponent()
+        for name in ["pass2", "frames", "annotated", "report.json"] {
+            let target = folder.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+            }
+        }
     }
 
     public func listRuns() async throws -> [RunState] {

@@ -51,6 +51,25 @@ struct SupportTests {
         }
     }
 
+    @Test func redactorMasksKeysInFreeText() {
+        let key = "AIzaSyA-bcdefghijklmnopqrstuvwxyz012345"
+        let samples = [
+            "GET https://x.test/a?key=\(key)&alt=json failed",
+            "bare \(key) in text",
+            "x-goog-api-key: \(key)",
+            #"{"x-goog-api-key":"\#(key)"}"#,
+            "Authorization: Bearer abc.def-123",
+        ]
+        for sample in samples {
+            let masked = Redactor.redact(text: sample)
+            #expect(!masked.contains(key), "\(sample)")
+            #expect(!masked.contains("abc.def-123"), "\(sample)")
+            #expect(masked.contains("***"), "\(sample)")
+        }
+        #expect(Redactor.redact(text: "key=abc&alt=json") == "key=***&alt=json")
+        #expect(Redactor.redact(text: "nothing secret here, 500 mm") == "nothing secret here, 500 mm")
+    }
+
     @Test func redactorLeavesKeylessURLsAlone() throws {
         let url = try #require(URL(string: "https://example.com/a?alt=json"))
         #expect(Redactor.redact(url: url) == url)

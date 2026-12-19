@@ -32,11 +32,23 @@ private actor Script {
     var failPass2 = false
     var blockPass1 = false
     var blockCompress = false
+    var blockPass2 = false
+    /// Frame timestamps whose Pass 2 call fails with an HTTP error.
+    var failPass2At: Set<Double> = []
+    /// Hold the first compression until `releaseCompress` fires (a run that is provably in flight).
+    var holdFirstCompress = false
+    /// Hold the Pass 1 call with this 1-based number until `releaseHeldPass1` fires.
+    var holdPass1Call: Int?
     var pass1Reply: String
     /// Frame timestamps for which Pass 2 locates the part.
     var locatedAt: Set<Double> = [5, 10]
     let reachedPass1 = Latch()
     let reachedCompress = Latch()
+    let reachedPass2 = Latch()
+    let reachedHeldCompress = Latch()
+    let releaseCompress = Latch()
+    let reachedHeldPass1 = Latch()
+    let releaseHeldPass1 = Latch()
 
     init(pass1Reply: String) { self.pass1Reply = pass1Reply }
 
@@ -44,8 +56,10 @@ private actor Script {
         if let uploadError { throw uploadError }
         uploads += 1
     }
-    func noteCompression() { compressions += 1 }
-    func notePass1() { pass1Calls += 1 }
+    /// The 1-based number of this compression.
+    func noteCompression() -> Int { compressions += 1; return compressions }
+    /// The 1-based number of this Pass 1 call.
+    func notePass1() -> Int { pass1Calls += 1; return pass1Calls }
     func notePass2() { pass2Calls += 1 }
 
     func set(uploadError: Error?) { self.uploadError = uploadError }
@@ -53,6 +67,10 @@ private actor Script {
     func set(failPass2: Bool) { self.failPass2 = failPass2 }
     func set(blockPass1: Bool) { self.blockPass1 = blockPass1 }
     func set(blockCompress: Bool) { self.blockCompress = blockCompress }
+    func set(blockPass2: Bool) { self.blockPass2 = blockPass2 }
+    func set(failPass2At: Set<Double>) { self.failPass2At = failPass2At }
+    func set(holdFirstCompress: Bool) { self.holdFirstCompress = holdFirstCompress }
+    func set(holdPass1Call: Int?) { self.holdPass1Call = holdPass1Call }
 }
 
 private struct FakeClient: GeminiClient {
@@ -74,11 +92,21 @@ private struct FakeClient: GeminiClient {
         let text: String
         if isPass2 {
             await script.notePass2()
-            if await script.failPass2 { throw GeminiError.http(500, "boom") }
-            let located = await script.locatedAt.contains(Self.frameTimestamp(in: body))
+            let timestamp = Self.frameTimestamp(in: body)
+            if await script.blockPass2 {
+                await script.reachedPass2.fire()
+                try await Task.sleep(for: .seconds(3600)) // ended by cancellation
+            }
+            let failsHere = await script.failPass2At.contains(timestamp)
+            if await script.failPass2 || failsHere { throw GeminiError.http(500, "boom") }
+            let located = await script.locatedAt.contains(timestamp)
             text = located ? #"{"found":true,"box_2d":[100,200,300,400],"label":"part"}"# : #"{"found":false,"box_2d":null}"#
         } else {
-            await script.notePass1()
+            let call = await script.notePass1()
+            if await script.holdPass1Call == call {
+                await script.reachedHeldPass1.fire()
+                await script.releaseHeldPass1.wait()
+            }
             if await script.blockPass1 {
                 await script.reachedPass1.fire()
                 try await Task.sleep(for: .seconds(3600)) // ended by cancellation
@@ -112,7 +140,11 @@ private struct FakeCompressor: VideoCompressing {
     let script: Script
 
     func compress(original: URL, to: URL) async throws {
-        await script.noteCompression()
+        let number = await script.noteCompression()
+        if number == 1, await script.holdFirstCompress {
+            await script.reachedHeldCompress.fire()
+            await script.releaseCompress.wait()
+        }
         if await script.blockCompress {
             await script.reachedCompress.fire()
             try await Task.sleep(for: .seconds(3600)) // ended by cancellation
@@ -336,18 +368,142 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(state.upload?.isActive == true)
     }
 
+    @Test func rejectedUploadedFileFailsRunClearsRecordAndRetryUploadsAgain() async throws {
+        let f = try await Fixture()
+        await f.script.set(pass1Error: GeminiError.http(403, "File files/abc does not exist or no permission"))
+
+        await f.pipeline().start(run: f.run, config: GeminiRunConfig())
+
+        let failed = try await f.state()
+        #expect(failed.stage == .failed)
+        #expect(failed.failedStage == .pass1Done)
+        #expect(failed.failureMessage?.contains("403") == true)
+        #expect(failed.upload == nil)
+
+        await f.script.set(pass1Error: nil)
+        await f.pipeline().start(run: f.run, config: GeminiRunConfig())
+        #expect(try await f.state().stage == .rendered)
+        #expect(await f.script.uploads == 2)
+        #expect(await f.script.compressions == 1)
+    }
+
     @Test func secondStartWhileRunningIsIgnored() async throws {
         let f = try await Fixture()
+        await f.script.set(holdFirstCompress: true)
         let pipeline = f.pipeline()
 
-        async let first: Void = pipeline.start(run: f.run, config: GeminiRunConfig())
-        async let second: Void = pipeline.start(run: f.run, config: GeminiRunConfig())
-        _ = await (first, second)
+        let first = Task { await pipeline.start(run: f.run, config: GeminiRunConfig()) }
+        // The first start is provably in flight: it sits inside the compressor.
+        await f.script.reachedHeldCompress.wait()
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+        #expect(await f.script.compressions == 1)
+        await f.script.releaseCompress.fire()
+        await first.value
 
         #expect(await f.script.uploads == 1)
         #expect(await f.script.compressions == 1)
         #expect(await f.script.pass1Calls == 1)
         #expect(try await f.state().stage == .rendered)
+        #expect(try await f.state().revision == 1)
+    }
+
+    @Test func rerunPass1WhileStartRunsIsIgnored() async throws {
+        let f = try await Fixture()
+        await f.script.set(holdFirstCompress: true)
+        let pipeline = f.pipeline()
+
+        let first = Task { await pipeline.start(run: f.run, config: GeminiRunConfig()) }
+        await f.script.reachedHeldCompress.wait()
+        await pipeline.rerunPass1(run: f.run, config: GeminiRunConfig())
+        await f.script.releaseCompress.fire()
+        await first.value
+
+        let state = try await f.state()
+        #expect(state.stage == .rendered)
+        #expect(state.revision == 1)
+        #expect(!f.exists(.config(2)))
+        #expect(await f.script.pass1Calls == 1)
+        #expect(await f.script.uploads == 1)
+    }
+
+    @Test func startWhileRerunPass1RunsIsIgnored() async throws {
+        let f = try await Fixture()
+        let pipeline = f.pipeline()
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+        #expect(await f.script.pass1Calls == 1)
+
+        // The rerun's Pass 1 is call number 2; hold it.
+        await f.script.set(holdPass1Call: 2)
+        let rerun = Task { await pipeline.rerunPass1(run: f.run, config: GeminiRunConfig()) }
+        await f.script.reachedHeldPass1.wait()
+        // The run is mid-revision (stage reset below `.pass1Done`), so a start that was not
+        // ignored would run Pass 1 again.
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+        #expect(await f.script.pass1Calls == 2)
+        await f.script.releaseHeldPass1.fire()
+        await rerun.value
+
+        let state = try await f.state()
+        #expect(state.stage == .rendered)
+        #expect(state.revision == 2)
+        #expect(await f.script.pass1Calls == 2)
+        #expect(await f.script.uploads == 1)
+    }
+
+    @Test func cancelledPass2LeavesResumableStateNotFailed() async throws {
+        let f = try await Fixture()
+        await f.script.set(blockPass2: true)
+        let pipeline = f.pipeline()
+        let running = Task { await pipeline.start(run: f.run, config: GeminiRunConfig()) }
+        await f.script.reachedPass2.wait()
+        running.cancel()
+        await running.value
+
+        let paused = try await f.state()
+        #expect(paused.stage == .pass1Done)
+        #expect(paused.failedStage == nil)
+        #expect(paused.failureMessage == nil)
+        #expect(f.exists(.pass1(1)))
+
+        // Resume repeats Pass 2 only.
+        await f.script.set(blockPass2: false)
+        await f.pipeline().start(run: f.run, config: GeminiRunConfig())
+        #expect(try await f.state().stage == .rendered)
+        #expect(await f.script.pass1Calls == 1)
+        #expect(await f.script.uploads == 1)
+    }
+
+    @Test func cancelledRerunPass1LeavesResumableStateNotFailed() async throws {
+        let f = try await Fixture()
+        let pipeline = f.pipeline()
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+        let firstReport = try #require(try await f.store.read(.report(1), run: f.run))
+
+        await f.script.set(blockPass1: true)
+        let rerun = Task { await pipeline.rerunPass1(run: f.run, config: GeminiRunConfig()) }
+        await f.script.reachedPass1.wait()
+        rerun.cancel()
+        await rerun.value
+
+        let paused = try await f.state()
+        #expect(paused.stage == .uploaded)
+        #expect(paused.failedStage == nil)
+        #expect(paused.failureMessage == nil)
+        #expect(paused.revision == 2)
+        #expect(paused.upload?.isActive == true)
+        // The finished revision is untouched.
+        #expect(try await f.store.read(.report(1), run: f.run) == firstReport)
+
+        // A plain start resumes revision 2 at Pass 1, without uploading or compressing again.
+        await f.script.set(blockPass1: false)
+        await f.pipeline().start(run: f.run, config: GeminiRunConfig())
+        let done = try await f.state()
+        #expect(done.stage == .rendered)
+        #expect(done.revision == 2)
+        #expect(f.exists(.report(2)))
+        #expect(await f.script.uploads == 1)
+        #expect(await f.script.compressions == 1)
+        #expect(await f.script.pass1Calls == 3)
     }
 
     @Test func rerunPass1MakesNewRevisionRendersAndReusesUpload() async throws {
@@ -392,7 +548,8 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
 
     @Test func findingWithPass2ErrorStillReportedWithoutArrowThenRetries() async throws {
         let f = try await Fixture()
-        await f.script.set(failPass2: true)
+        // Only the yellow finding (f2, t = 10) fails. f1 locates at once; f3 tries t, t+1, t-1.
+        await f.script.set(failPass2At: [10])
         let pipeline = f.pipeline()
 
         await pipeline.start(run: f.run, config: GeminiRunConfig())
@@ -403,15 +560,18 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(state.failureMessage?.isEmpty == false)
         let partial = try await pipeline.report(for: f.run)
         #expect(partial.findings.count == 3)
-        #expect(partial.findings.allSatisfy { !$0.hasArrow })
+        #expect(partial.findings.map(\.hasArrow) == [true, false, false])
+        let callsAfterFirstRun = await f.script.pass2Calls
+        #expect(callsAfterFirstRun == 1 + 1 + 3)
 
-        // Retry repeats only Pass 2 (the Pass 1 file is valid) and finishes.
-        await f.script.set(failPass2: false)
+        // Retry repeats only Pass 2 (the Pass 1 file is valid), and only for the errored finding.
+        await f.script.set(failPass2At: [])
         await pipeline.start(run: f.run, config: GeminiRunConfig())
         let done = try await f.state()
         #expect(done.stage == .rendered)
         #expect(try await pipeline.report(for: f.run).findings.map(\.hasArrow) == [true, true, false])
         #expect(await f.script.pass1Calls == 1)
+        #expect(await f.script.pass2Calls == callsAfterFirstRun + 1)
     }
 
     @Test func twoSubscribersBothReceiveUpdates() async throws {

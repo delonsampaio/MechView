@@ -257,6 +257,73 @@ private func rawFinding(
         #expect(first["timestampSeconds"] == nil)
     }
 
+    @Test func rerunningPass1InSameRevisionRemovesStaleDerivedFilesAndRewritesConfig() async throws {
+        let f = try await Fixture()
+        let text = pass1Reply([rawFinding(id: "f1", severity: "red", t: 5)])
+        let client = ScriptedClient(reply: { body in
+            body.range(of: Data("inlineData".utf8)) != nil ? located : text
+        })
+        let service = f.service(client)
+        let findings = try await service.runPass1(run: f.run, revision: f.revision, config: f.config)
+        _ = try await service.runPass2(
+            run: f.run, revision: f.revision, findings: findings, config: f.config, frames: FakeFrames())
+        // Files that belong to the first Pass 1 of this revision.
+        try await f.store.write(Data("annotated".utf8), .annotated(f.revision, "f1"), run: f.run)
+        try await f.store.write(Data("report".utf8), .report(f.revision), run: f.run)
+        #expect(try await f.pass2File("f1") != nil)
+        #expect(try await f.frameBytes("f1") != nil)
+        let callsBefore = await client.tracker.total
+
+        // Pass 1 is lost (or redone on resume), then runs again with another model.
+        try FileManager.default.removeItem(at: f.store.url(for: .pass1(f.revision), run: f.run))
+        var other = f.config
+        other.modelID = "gemini-4-other"
+        let again = try await service.runPass1(run: f.run, revision: f.revision, config: other)
+
+        #expect(try await f.pass2File("f1") == nil)
+        #expect(try await f.frameBytes("f1") == nil)
+        #expect(try await f.store.read(.annotated(f.revision, "f1"), run: f.run) == nil)
+        #expect(try await f.store.read(.report(f.revision), run: f.run) == nil)
+        #expect(try await f.store.read(.pass1(f.revision), run: f.run) != nil)
+        let configData = try #require(try await f.store.read(.config(f.revision), run: f.run))
+        #expect(try JSONDecoder().decode(GeminiRunConfig.self, from: configData).modelID == "gemini-4-other")
+
+        // Pass 2 now makes fresh calls instead of reusing the stale result.
+        let afterPass1 = await client.tracker.total
+        #expect(afterPass1 == callsBefore + 1)
+        _ = try await service.runPass2(
+            run: f.run, revision: f.revision, findings: again, config: other, frames: FakeFrames())
+        #expect(await client.tracker.total == afterPass1 + 1)
+    }
+
+    @Test func pass1RejectedFileClearsUploadRecordAndRethrows() async throws {
+        for status in [403, 404] {
+            let f = try await Fixture()
+            let error = GeminiError.http(status, "File files/abc does not exist or you do not have permission")
+            let client = ScriptedClient(reply: { _ in throw error })
+            await #expect(throws: error) {
+                _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+            }
+            #expect(try await f.store.state(for: f.run).upload == nil, "HTTP \(status)")
+        }
+    }
+
+    @Test func pass1ErrorsNotAboutTheFileKeepTheUploadRecord() async throws {
+        let cases: [GeminiError] = [
+            .http(404, "models/gemini-x is not found for API version v1beta"),
+            .http(500, "File processing error"),
+            .quotaExhausted,
+        ]
+        for error in cases {
+            let f = try await Fixture()
+            let client = ScriptedClient(reply: { _ in throw error })
+            await #expect(throws: error) {
+                _ = try await f.service(client).runPass1(run: f.run, revision: f.revision, config: f.config)
+            }
+            #expect(try await f.store.state(for: f.run).upload != nil, "\(error)")
+        }
+    }
+
     @Test func pass1WithoutActiveUploadThrows() async throws {
         let f = try await Fixture(withUpload: false)
         let client = ScriptedClient(reply: { _ in #"{"findings":[]}"# })
@@ -370,6 +437,9 @@ private func rawFinding(
         try await put("f1", #"{"usedTimestamp":3,"box_2d":[100,200,300,400],"found":true}"#)
         try await put("f2", #"{"usedTimestamp":4,"found":false}"#)
         try await put("f3", #"{"usedTimestamp":5,"found":false,"error":"Gemini returned HTTP 500."}"#)
+        // A clean result is only reused together with its frame.
+        try await f.store.write(FakeFrames.bytes(at: 3), .frame(f.revision, "f1"), run: f.run)
+        try await f.store.write(FakeFrames.bytes(at: 4), .frame(f.revision, "f2"), run: f.run)
 
         let frames = FakeFrames()
         let client = ScriptedClient(reply: { _ in located })
@@ -386,6 +456,29 @@ private func rawFinding(
         let retried = try #require(try await f.pass2File("f3"))
         #expect(retried["error"] == nil)
         #expect(retried["found"] as? Bool == true)
+    }
+
+    @Test func cleanPass2ResultWithoutItsFrameIsRedone() async throws {
+        let f = try await Fixture()
+        for id in ["f1", "f2"] {
+            try await f.store.write(
+                Data(#"{"usedTimestamp":3,"box_2d":[100,200,300,400],"found":true}"#.utf8),
+                .pass2(f.revision, id), run: f.run)
+        }
+        // Only f1 still has its frame (f2's was lost, for example by a half-finished cleanup).
+        try await f.store.write(FakeFrames.bytes(at: 3), .frame(f.revision, "f1"), run: f.run)
+
+        let frames = FakeFrames()
+        let client = ScriptedClient(reply: { _ in located })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 3), finding("f2", t: 6)],
+            config: f.config, frames: frames)
+
+        #expect(await client.tracker.total == 1)
+        #expect(await frames.recorder.calls == [6])
+        #expect(outcomes.allSatisfy { $0.box == box })
+        #expect(try await f.frameBytes("f2") == FakeFrames.bytes(at: 6))
+        #expect(try await f.frameBytes("f1") == FakeFrames.bytes(at: 3))
     }
 
     @Test func twoFindingsSameBucketExtractFrameOnce() async throws {
@@ -442,6 +535,36 @@ private func rawFinding(
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(await client.tracker.total == 1)
         #expect(try await f.pass2File("f2") == nil)
+    }
+
+    @Test func transportCancellationIsCancellationNotAFindingError() async throws {
+        let f = try await Fixture()
+        let client = ScriptedClient(reply: { _ in throw URLError(.cancelled) })
+        await #expect(throws: CancellationError.self) {
+            _ = try await f.service(client).runPass2(
+                run: f.run, revision: f.revision, findings: [finding("f1", t: 10)],
+                config: f.config, frames: FakeFrames())
+        }
+        // Nothing was persisted as a finding error, and the run did not advance.
+        #expect(try await f.pass2File("f1") == nil)
+        #expect(try await f.store.state(for: f.run).stage == .uploaded)
+    }
+
+    @Test func cancelledPass2WithNoFindingsDoesNotAdvanceRun() async throws {
+        let f = try await Fixture()
+        let gate = Gate()
+        let service = f.service(ScriptedClient())
+        let (run, revision, config) = (f.run, f.revision, f.config)
+        let task = Task {
+            await gate.wait()
+            return try await service.runPass2(
+                run: run, revision: revision, findings: [], config: config, frames: FakeFrames())
+        }
+        task.cancel()
+        await gate.open()
+
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(try await f.store.state(for: f.run).stage == .uploaded)
     }
 
     @Test func pass2ErrorForOneFindingDoesNotLoseOthers() async throws {

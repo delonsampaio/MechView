@@ -263,6 +263,38 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         #expect(await sleeps.delays == [.seconds(7), .seconds(2), .seconds(4)])
     }
 
+    @Test func uploadFinalizeIsNeverRetriedButOtherRequestsAre() async throws {
+        let file = try tempVideo()
+        defer { try? FileManager.default.removeItem(at: file) }
+        for status in [429, 503] {
+            let (client, transport, sleeps) = makeClient([
+                startStep,
+                .response(status, "{}", [:]),
+                .response(200, wrappedFile, [:]), // would be the retry; must stay unused
+            ])
+            do {
+                _ = try await client.uploadFile(at: file, mimeType: "video/mp4", displayName: "x.mp4")
+                Issue.record("expected the finalize failure to be thrown (\(status))")
+            } catch let error as GeminiError {
+                #expect(error == (status == 429 ? .quotaExhausted : .http(503, "{}")))
+            }
+            let recorded = await transport.recorded
+            #expect(recorded.count == 2, "start + one finalize, HTTP \(status)")
+            #expect(recorded.filter(\.isUpload).count == 1)
+            #expect(await sleeps.delays.isEmpty)
+        }
+
+        // The start request and generate keep the 3-retry policy.
+        let (retrying, transport, sleeps) = makeClient([
+            .response(503, "{}", [:]), startStep, .response(200, wrappedFile, [:]),
+            .response(503, "{}", [:]), okReply("again"),
+        ])
+        _ = try await retrying.uploadFile(at: file, mimeType: "video/mp4", displayName: "x.mp4")
+        #expect(try await retrying.generate(model: "m", body: Data("{}".utf8)).text == "again")
+        #expect(await transport.recorded.count == 5)
+        #expect(await sleeps.delays == [.seconds(1), .seconds(1)])
+    }
+
     @Test func defaultRetryDelaysDoubleFromOneSecond() async throws {
         let (client, _, sleeps) = makeClient([
             .response(500, "{}", [:]),
@@ -371,9 +403,108 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
     }
 
     @Test func generateWithoutTextIsMalformed() async throws {
-        let (client, _, _) = makeClient([.response(200, #"{"promptFeedback":{"blockReason":"SAFETY"}}"#, [:])])
-        await #expect(throws: GeminiError.malformedResponse) {
+        let bodies = [
+            #"{}"#,
+            #"{"candidates":[]}"#,
+            #"{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}"#,
+            #"{"candidates":[{"finishReason":"STOP"}]}"#,
+        ]
+        for body in bodies {
+            let (client, _, _) = makeClient([.response(200, body, [:])])
+            await #expect(throws: GeminiError.malformedResponse, "\(body)") {
+                try await client.generate(model: "m", body: Data("{}".utf8))
+            }
+        }
+    }
+
+    @Test func promptBlockMapsToBlockedWithoutRawText() async throws {
+        let body = #"{"promptFeedback":{"blockReason":"SAFETY","blockReasonMessage":"the secret raw explanation"}}"#
+        let (client, _, _) = makeClient([.response(200, body, [:])])
+        await #expect(throws: GeminiError.blocked("SAFETY")) {
             try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+        let text = GeminiError.blocked("SAFETY").errorDescription ?? ""
+        #expect(text.contains("SAFETY"))
+        #expect(!text.contains("secret"))
+    }
+
+    @Test func nonStopFinishWithoutTextMapsToBlocked() async throws {
+        for reason in ["SAFETY", "MAX_TOKENS", "RECITATION", "OTHER"] {
+            // MAX_TOKENS can leave only thought parts behind.
+            let body = """
+            {"candidates":[{"content":{"parts":[{"text":"private reasoning","thought":true}]},"finishReason":"\(reason)"}]}
+            """
+            let (client, _, _) = makeClient([.response(200, body, [:])])
+            await #expect(throws: GeminiError.blocked(reason)) {
+                try await client.generate(model: "m", body: Data("{}".utf8))
+            }
+            let text = GeminiError.blocked(reason).errorDescription ?? ""
+            #expect(text.contains(reason))
+            #expect(!text.contains("private reasoning"))
+        }
+        // No content at all and a non-STOP finish.
+        let (client, _, _) = makeClient([.response(200, #"{"candidates":[{"finishReason":"SAFETY"}]}"#, [:])])
+        await #expect(throws: GeminiError.blocked("SAFETY")) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+    }
+
+    @Test func nonStopFinishWithTextStillReturnsTheText() async throws {
+        let body = #"{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"MAX_TOKENS"}]}"#
+        let (client, _, _) = makeClient([.response(200, body, [:])])
+        #expect(try await client.generate(model: "m", body: Data("{}".utf8)).text == "partial")
+    }
+
+    @Test func invalidKeyReturnedAs400MapsToUnauthorized() async throws {
+        let bodies = [
+            #"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}"#,
+            #"{"error":{"code":400,"message":"x","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#,
+            #"{"error":{"code":400,"message":"x","status":"API_KEY_INVALID"}}"#,
+            #"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}"#,
+            "API key not valid. Please pass a valid API key.",
+        ]
+        for body in bodies {
+            let (client, transport, sleeps) = makeClient([.response(400, body, [:])])
+            await #expect(throws: GeminiError.unauthorized, "\(body)") {
+                try await client.generate(model: "m", body: Data("{}".utf8))
+            }
+            #expect(await transport.recorded.count == 1)
+            #expect(await sleeps.delays.isEmpty)
+        }
+    }
+
+    @Test func other400StaysHTTPError() async throws {
+        let body = #"{"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT","details":[{"reason":"BAD_FIELD"}]}}"#
+        let (client, _, _) = makeClient([.response(400, body, [:])])
+        await #expect(throws: GeminiError.http(400, body)) {
+            try await client.generate(model: "m", body: Data("{}".utf8))
+        }
+    }
+
+    @Test func forbiddenOnAFileStaysHTTPErrorOtherForbiddenIsUnauthorized() async throws {
+        let body = #"{"error":{"code":403,"message":"You do not have permission to access the File abc123 or it may not exist.","status":"PERMISSION_DENIED"}}"#
+        let (client, _, _) = makeClient([.response(403, body, [:])])
+        await #expect(throws: GeminiError.http(403, body)) {
+            try await client.file(named: "files/abc123")
+        }
+        let (other, _, _) = makeClient([.response(403, #"{"error":{"code":403,"status":"PERMISSION_DENIED"}}"#, [:])])
+        await #expect(throws: GeminiError.unauthorized) {
+            try await other.generate(model: "m", body: Data("{}".utf8))
+        }
+    }
+
+    @Test func httpErrorSnippetIsRedacted() async throws {
+        let body = "bad request to https://x.test/v1beta/files/a?key=\(testKey)&alt=json with \(testKey) and x-goog-api-key: \(testKey)"
+        let (client, _, _) = makeClient([.response(418, body, [:])])
+        do {
+            _ = try await client.generate(model: "m", body: Data("{}".utf8))
+            Issue.record("expected an error")
+        } catch let error as GeminiError {
+            guard case .http(418, let message) = error else { Issue.record("wrong error \(error)"); return }
+            #expect(!message.contains(testKey))
+            #expect(!message.contains("SECRET"))
+            #expect(message.contains("alt=json"))
+            #expect(!(error.errorDescription ?? "").contains(testKey))
         }
     }
 
@@ -414,6 +545,7 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         let all: [GeminiError] = [
             .missingKey, .unauthorized, .quotaExhausted, .http(500, "boom"),
             .http(502, ""), .fileFailed("files/abc"), .malformedResponse, .timedOut,
+            .blocked("SAFETY"), .blocked("MAX_TOKENS"),
         ]
         for error in all {
             let text = error.errorDescription ?? ""
