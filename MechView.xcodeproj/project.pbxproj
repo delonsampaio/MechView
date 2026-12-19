@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000401 /* MechViewKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000501 /* MechViewKit */; };
+		A10000000000000000000402 /* MechViewKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000503 /* MechViewKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,6 +52,7 @@
 		A10000000000000000000230 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				A10000000000000000000402 /* MechViewKit in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -128,6 +130,9 @@
 				A10000000000000000000011 /* MechViewTests */,
 			);
 			name = MechViewTests;
+			packageProductDependencies = (
+				A10000000000000000000503 /* MechViewKit */,
+			);
 			productName = MechViewTests;
 			productReference = A10000000000000000000006 /* MechViewTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -315,6 +320,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
 		};
@@ -400,6 +406,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000000501 /* MechViewKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000502 /* XCLocalSwiftPackageReference "MechViewKit" */;
+			productName = MechViewKit;
+		};
+		A10000000000000000000503 /* MechViewKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A10000000000000000000502 /* XCLocalSwiftPackageReference "MechViewKit" */;
 			productName = MechViewKit;
