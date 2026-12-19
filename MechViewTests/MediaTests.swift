@@ -43,6 +43,53 @@ struct MediaTests {
         try await assertExportIsUpright(spec, compressor: VideoCompressor(alwaysUseComposition: true))
     }
 
+    @Test func nonSixteenByNineSourcesNeedOnlyOneExport() async throws {
+        for spec in [ClipSpec(width: 1080, height: 1440, rotation: 0),    // 4:3 portrait
+                     ClipSpec(width: 1440, height: 1080, rotation: 90),   // 4:3 stored landscape, shown portrait
+                     ClipSpec(width: 1440, height: 1080, rotation: 0),    // 4:3 landscape
+                     ClipSpec(width: 640, height: 480, rotation: 0)] {    // below 720p
+            let source = try await TestClips.make(spec)
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: source); try? FileManager.default.removeItem(at: output) }
+
+            let usedComposition = try await VideoCompressor().compressReportingComposition(original: source, to: output)
+
+            let size = try await Self.displaySize(of: output)
+            #expect(!usedComposition, "\(spec.testDescription)")
+            #expect((size.height > size.width) == spec.displaysPortrait, "\(spec.testDescription) \(size)")
+            #expect(max(size.width, size.height) <= 1280, "\(spec.testDescription) \(size)")
+            // Aspect ratio kept: no letterboxing, no stretching.
+            #expect(abs(size.width / size.height - spec.displaySize.width / spec.displaySize.height) < 0.01,
+                    "\(spec.testDescription) \(size)")
+            let image = try await frame(of: output, at: 0.5)
+            #expect(image.quadrantColours == spec.expectedDisplayColours, "\(spec.testDescription)")
+        }
+    }
+
+    @Test func failedExportLeavesNoFileAtDestination() async throws {
+        let spec = ClipSpec(width: 1080, height: 1920, rotation: 0)
+        let source = try await TestClips.make(spec)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: source); try? FileManager.default.removeItem(at: output) }
+
+        // Fallback rendered at the wrong size: the post-export assertion fails after a file was written.
+        let wrongSize = VideoCompressor(alwaysUseComposition: true, fallbackRenderSizeOverride: CGSize(width: 320, height: 240))
+        await #expect(throws: MediaError.self) {
+            try await wrongSize.compress(original: source, to: output)
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+
+        // A source that cannot be read: a stale file at the destination must not survive either.
+        let junk = FileManager.default.temporaryDirectory.appendingPathComponent("junk-\(UUID().uuidString).mp4")
+        try Data("not a video".utf8).write(to: junk)
+        try Data("stale".utf8).write(to: output)
+        defer { try? FileManager.default.removeItem(at: junk) }
+        await #expect(throws: (any Error).self) {
+            try await VideoCompressor().compress(original: junk, to: output)
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+    }
+
     private func assertExportIsUpright(_ spec: ClipSpec, compressor: VideoCompressor) async throws {
         let source = try await TestClips.make(spec)
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
@@ -108,6 +155,21 @@ struct MediaTests {
         #expect(notANumber.quadrantColours[3] == .yellow)
         #expect(beyond.quadrantColours[3] == .white)
         #expect(beyond.quadrantColours[0] == .red)
+    }
+
+    @Test func frameAtEndOfContainerPastLastSampleDoesNotThrow() async throws {
+        // The container runs 0.5 s past the last sample's presentation time, so no frame starts at `duration`.
+        let spec = ClipSpec(width: 1080, height: 1920, rotation: 0, lateBottomRightWhite: true, containerExtraSeconds: 0.5)
+        let clip = try await TestClips.make(spec)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let source = try await FrameExtractorFactory().frames(for: clip)
+        #expect(source.durationSeconds > 2.4)
+
+        for time in [source.durationSeconds, source.durationSeconds + 5, Double.infinity] {
+            let image = try DecodedImage(jpeg: try await source.jpegFrame(atSeconds: time))
+            #expect(image.quadrantColours[3] == .white, "t=\(time)")
+            #expect(image.quadrantColours[0] == .red, "t=\(time)")
+        }
     }
 
     @Test func durationLoadsFromClip() async throws {

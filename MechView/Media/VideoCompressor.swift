@@ -9,19 +9,47 @@ struct VideoCompressor: VideoCompressing {
     /// Skips the preset-only attempt and renders through the composition (lets a test exercise the fallback).
     var alwaysUseComposition = false
 
+    /// Test seam: renders the fallback at this size instead of the expected one (forces a failed assertion).
+    var fallbackRenderSizeOverride: CGSize?
+
     func compress(original: URL, to destination: URL) async throws {
-        let sourceDisplay = try await Self.displaySize(of: AVURLAsset(url: original))
-        let expected = sourceDisplay.height > sourceDisplay.width ? Self.portraitSize : Self.landscapeSize
+        _ = try await compressReportingComposition(original: original, to: destination)
+    }
 
-        if !alwaysUseComposition {
-            try await export(original: original, to: destination, videoComposition: nil)
-            if try await Self.displaySize(of: AVURLAsset(url: destination)) == expected { return }
+    /// Same as `compress`, and says whether the composition fallback had to be used.
+    /// Any failure (including cancellation) removes `destination`, so a partial or wrongly oriented
+    /// file can never be mistaken for a valid `compressed.mp4` on resume.
+    func compressReportingComposition(original: URL, to destination: URL) async throws -> Bool {
+        do {
+            let sourceDisplay = try await Self.displaySize(of: AVURLAsset(url: original))
+
+            if !alwaysUseComposition {
+                try await export(original: original, to: destination, videoComposition: nil)
+                let output = try await Self.displaySize(of: AVURLAsset(url: destination))
+                if Self.isUpright(output: output, source: sourceDisplay) { return false }
+            }
+
+            // The preset did not keep the picture upright: render it explicitly at the expected size.
+            let expected = sourceDisplay.height > sourceDisplay.width ? Self.portraitSize : Self.landscapeSize
+            let renderSize = fallbackRenderSizeOverride ?? expected
+            try await export(original: original, to: destination,
+                             videoComposition: .upright(size: renderSize, source: original))
+            let actual = try await Self.displaySize(of: AVURLAsset(url: destination))
+            guard actual == expected else { throw MediaError.orientationNotUpright(expected: expected, actual: actual) }
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
         }
+    }
 
-        // The preset did not keep the picture upright: render it explicitly at the expected size.
-        try await export(original: original, to: destination, videoComposition: .upright(size: expected, source: original))
-        let actual = try await Self.displaySize(of: AVURLAsset(url: destination))
-        guard actual == expected else { throw MediaError.orientationNotUpright(expected: expected, actual: actual) }
+    /// Output keeps the source's orientation and its long edge stays within 1280 px.
+    /// The preset keeps the aspect ratio and targets a 1280 px long edge, so a 4:3 source comes out
+    /// 1280x960 (measured on iOS 27) and a small source is not upscaled; neither needs the fallback.
+    static func isUpright(output: CGSize, source: CGSize) -> Bool {
+        let sameOrientation = (output.height > output.width) == (source.height > source.width)
+            && (output.width > output.height) == (source.width > source.height)
+        return sameOrientation && max(output.width, output.height) <= portraitSize.height
     }
 
     private func export(original: URL, to destination: URL, videoComposition: VideoCompositionRecipe?) async throws {

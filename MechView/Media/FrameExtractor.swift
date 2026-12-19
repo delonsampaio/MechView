@@ -11,6 +11,8 @@ struct FrameExtractor: FrameProviding {
 
     let url: URL
     let durationSeconds: Double
+    /// One frame period in seconds; the last decodable time sits this far before the end.
+    var frameInterval: Double = 1.0 / 30.0
 
     /// The one place the generator is configured, so a test can assert the settings.
     static func makeGenerator(asset: AVAsset) -> AVAssetImageGenerator {
@@ -24,9 +26,19 @@ struct FrameExtractor: FrameProviding {
     }
 
     func jpegFrame(atSeconds seconds: Double) async throws -> Data {
-        let clamped = seconds.isNaN ? 0 : min(max(seconds, 0), durationSeconds)
+        // No frame starts at PTS == duration, and zero tolerance cannot fall back to a neighbour,
+        // so the upper bound is the last decodable time, one frame before the end.
+        let lastDecodable = max(0, durationSeconds - frameInterval)
+        let clamped = seconds.isNaN ? 0 : min(max(seconds, 0), lastDecodable)
         let generator = Self.makeGenerator(asset: AVURLAsset(url: url))
-        let (image, _) = try await generator.image(at: CMTime(seconds: clamped, preferredTimescale: 600))
+        let image: CGImage
+        do {
+            image = try await generator.image(at: CMTime(seconds: clamped, preferredTimescale: 600)).image
+        } catch where clamped >= durationSeconds - 2 * frameInterval {
+            // Near the end the container can end later than the last sample: retry a few frames earlier.
+            let earlier = max(0, durationSeconds - 3 * frameInterval)
+            image = try await generator.image(at: CMTime(seconds: earlier, preferredTimescale: 600)).image
+        }
 
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
@@ -41,6 +53,14 @@ struct FrameExtractor: FrameProviding {
 
 struct FrameExtractorFactory: FrameSourceFactory {
     func frames(for originalURL: URL) async throws -> FrameProviding {
-        FrameExtractor(url: originalURL, durationSeconds: try await VideoFile.loadDuration(of: originalURL))
+        let asset = AVURLAsset(url: originalURL)
+        let duration = try await VideoFile.loadDuration(of: originalURL)
+        var frameRate: Float = 0
+        if let track = try await asset.loadTracks(withMediaType: .video).first {
+            frameRate = try await track.load(.nominalFrameRate)
+        }
+        return FrameExtractor(
+            url: originalURL, durationSeconds: duration,
+            frameInterval: frameRate > 0 ? 1.0 / Double(frameRate) : 1.0 / 30.0)
     }
 }

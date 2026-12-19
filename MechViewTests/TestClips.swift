@@ -37,6 +37,8 @@ struct ClipSpec: Sendable, CustomTestStringConvertible {
     var rotation: Int
     var lateBottomRightWhite = false
     var seconds = 2.0
+    /// How far the container (`endSession`) runs past the last frame's presentation time.
+    var containerExtraSeconds = 0.0
     var framesPerSecond = 10
 
     var testDescription: String { "\(width)x\(height) rot \(rotation)" }
@@ -115,7 +117,7 @@ enum TestClips {
             }
         }
         input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(seconds: spec.seconds, preferredTimescale: 600))
+        writer.endSession(atSourceTime: CMTime(seconds: spec.seconds + spec.containerExtraSeconds, preferredTimescale: 600))
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "finishWriting")
