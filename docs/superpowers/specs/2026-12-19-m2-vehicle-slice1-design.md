@@ -33,6 +33,14 @@ All checked with real calls unless marked.
 - **Checksum (49 CFR 565):** 17 chars, no I/O/Q, weights `[8,7,6,5,4,3,2,10,0,9,8,7,6,5,4,3,2]`, transliteration A-H=1-8, J-N=1-5, P=7, R=9, S-Z=2-9, `sum % 11` (10 → "X") must equal position 9. Sanity-checked: `1HGCM82633A004352` is valid (check digit 3).
 - **Unverified / for the slice 1b research:** Code 39 "I"-prefix rule on door-jamb barcodes; App Review's view on VINs in the nutrition label (no privacy manifest entry is needed for ephemeral, unlinked gov lookups in Gemini's reading; verify before store release).
 
+## Live finding from the owner's phone (2026-12-19) that changes the recall flow
+The recall-catalog bridge (`products/vehicle/models?...&issueType=r`) is NOT a reliable list of names that `recallsByVehicle` accepts. For a 2023 Tesla Model Y the catalog offered `MODEL Y (ALL VARIANTS) LATER RELEASE`, `MODEL Y (All Variants)`, `MODEL Y RWD EARLY RELEASE` and `MODEL Y RWD LATER RELEASE`, and every one of them returned HTTP 400 with zero recalls, while the plain vPIC name `Model Y` returned 17 recalls (case-insensitive). Also: `recallsByVehicle` returns the same HTTP 400 + empty body both for unrecognised names and for real models that simply have no recalls (e.g. 2026 Honda Accord), so a definitive "0 recalls" can never be derived from it.
+New rules (these replace the earlier catalog-first rules where they conflict):
+1. **Direct first.** Always call `recallsByVehicle` with the vPIC make/model/year first. Results found => `.checked` (at least one recall).
+2. If the direct call is 400/empty, consult the catalog: a name that equals the vPIC name after alphanumeric folding (e.g. `F150` vs `F-150`) is tried automatically; other look-alike names (token-prefix candidates) are each PROBED with `recallsByVehicle` (cap 6 probes, most similar first) and only candidates that actually return recalls are offered in the picker. Picking one yields `.checked` with its recalls. Look-alikes are still never auto-picked.
+3. `.checked` therefore always has at least one recall. Zero results is `.noMatch` ("NHTSA lists no recalls under this name. NHTSA returns the same reply for a model with no recalls and for a name it does not recognise; check the VIN at nhtsa.gov/recalls"), never "0 recalls".
+4. A user override or the "None of these" action that returns nothing is `.noMatch`, not `.checked` with 0.
+
 ## Approaches considered
 1. **Typed VIN first, camera scan as slice 1b (recommended).** Everything except scanning is testable on the Mac and simulator, and scanning is a self-contained add-on once the data path is proven. Cost: the scan wow-factor arrives one step later.
 2. Scan first. Needs a physical phone for every test round and hides data-path bugs behind camera flakiness.
