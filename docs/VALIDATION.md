@@ -62,4 +62,20 @@ Clip: 25.4 s portrait 4K (3840×2160 with -90° rotation) .mov recorded on the o
 
 Notes: the narrated defects were fictional, so on-target arrows cannot be judged for the tire and glass; the app reported what was said. Timestamp drift against a REAL defect is still untested (the 2-minute real-defect clip will tell).
 
+## 2026-12-19 — real iPhone walkaround, 90.7 s (copied from the phone with `xcrun devicectl`)
+
+Clip: 90.7 s (the owner remembered it as 2+ min) portrait 4K .mov, 174 MB, recorded on the owner's iPhone around a real car. Most of the narrated defects were made up by the owner as a test; real marks (scratches, rust spots, road tar) were also present.
+
+| Check | Result |
+|---|---|
+| Export | 4K portrait -> 1280×720 H.264 at ~10 Mbps with -90° rotation, 120 MB; frames upright |
+| Stage timings | saved at 13:09:27; compressed 13:09:41 (14 s); uploaded 13:09:46 (about 5 s for 120 MB on Wi-Fi); Pass 1 call 20.8 s, done 13:10:17; Pass 2 (11 frames, concurrency 2) and render done 13:10:38. About 71 s end to end for a 90 s clip |
+| Findings | 11, none dropped: 1 Red (front right tire bulge), 7 Yellow (cracked rear glass, rear door not closing fully, 5 scratch/rust/tar items), 3 Green (headlight "a little faded", brakes "a little rusted but fine", rear quarter window "seems fine even though the customer said it was leaking air") |
+| Invented findings | none: every finding has a matching narrated sentence in `tech_transcript` |
+| Timestamps | half-second values appeared (15.5, 48.5, 70.5, 77.5, 86.5) |
+| Pass 2 boxes | 10 of 11 placed. Thin boxes on the scratches (e.g. rear bumper mark), a box on the door gap, a tire box that runs off the right edge. Rear windshield: the model returned `found: false` (no crack is visible in the frame) and the app drew no arrow and kept the finding |
+| Arrow on a real mark | rear bumper mark: tiny box on the mark, arrow clear; door gap: box on the gap |
+
+Observations (not bugs): cosmetic "little scratch" items come back Yellow/maintenance, so seven Yellow items crowd the report (the system instruction says severity follows the mechanic's words when no threshold applies; a prompt tweak for cosmetic-only items is an owner decision). The honest `found: false` on the glass is the behaviour we want when the narrated defect is not visible.
+
 ## Validation matrix (SPEC §12): first pass done, details above. Still open: real iPhone-recorded clips, fps 1.0 vs 2.0, timings and raw JSON from the container, a clip over 2 minutes.
