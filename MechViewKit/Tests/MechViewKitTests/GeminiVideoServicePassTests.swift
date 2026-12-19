@@ -68,14 +68,20 @@ private struct FakeFrames: FrameProviding {
     let durationSeconds: Double
     let recorder = FrameRecorder()
     var yields = 0
+    /// Timestamps whose extraction throws.
+    var failing: Set<Double> = []
 
-    init(durationSeconds: Double = 30, yields: Int = 0) {
+    init(durationSeconds: Double = 30, yields: Int = 0, failing: Set<Double> = []) {
         self.durationSeconds = durationSeconds
         self.yields = yields
+        self.failing = failing
     }
+
+    struct ExtractionFailed: Error {}
 
     func jpegFrame(atSeconds t: Double) async throws -> Data {
         await recorder.record(t)
+        if failing.contains(t) { throw ExtractionFailed() }
         for _ in 0..<yields { await Task.yield() }
         return Self.bytes(at: t)
     }
@@ -311,6 +317,49 @@ private func rawFinding(
         #expect(file["found"] as? Bool == false)
         #expect(file["box_2d"] == nil)
         #expect(file["error"] == nil)
+    }
+
+    @Test func fallbackExtractionFailureSkipsCandidate() async throws {
+        let f = try await Fixture()
+        let frames = FakeFrames(failing: [11])
+        let client = ScriptedClient(reply: { body in frameTimestamp(in: body) == 9 ? located : notLocated })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: frames)
+
+        #expect(outcomes == [Pass2Outcome(findingID: "f1", box: box, usedTimestamp: 9, errorMessage: nil)])
+        #expect(await frames.recorder.calls == [10, 11, 9])
+        #expect(try await f.frameBytes("f1") == FakeFrames.bytes(at: 9))
+        #expect(try await f.pass2File("f1")?["error"] == nil)
+    }
+
+    @Test func allFallbackExtractionsFailingIsNotLocatedWithoutError() async throws {
+        let f = try await Fixture()
+        let frames = FakeFrames(failing: [11, 9])
+        let client = ScriptedClient(reply: { _ in notLocated })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: frames)
+
+        #expect(outcomes == [Pass2Outcome(findingID: "f1", box: nil, usedTimestamp: 10, errorMessage: nil)])
+        #expect(try await f.frameBytes("f1") == FakeFrames.bytes(at: 10))
+        let file = try #require(try await f.pass2File("f1"))
+        #expect(file["found"] as? Bool == false)
+        #expect(file["error"] == nil)
+        #expect(try await f.store.state(for: f.run).stage == .pass2Done)
+    }
+
+    @Test func extractionFailureAtFirstTimestampStillRecordsError() async throws {
+        let f = try await Fixture()
+        let frames = FakeFrames(failing: [10])
+        let client = ScriptedClient(reply: { _ in located })
+        let outcomes = try await f.service(client).runPass2(
+            run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: frames)
+
+        #expect(outcomes[0].box == nil)
+        #expect(outcomes[0].errorMessage?.isEmpty == false)
+        #expect(await client.tracker.total == 0)
+        #expect(await frames.recorder.calls == [10])
+        #expect(try await f.pass2File("f1")?["error"] as? String != nil)
+        #expect(try await f.store.state(for: f.run).stage == .uploaded)
     }
 
     @Test func pass2SkipsOnlyCleanlyCompletedResults() async throws {

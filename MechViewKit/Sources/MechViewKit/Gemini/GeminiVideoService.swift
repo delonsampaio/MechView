@@ -332,7 +332,12 @@ extension GeminiVideoService {
             do {
                 jpeg = try await cache.jpeg(at: timestamp)
             } catch {
-                outcome.errorMessage = try describe(error)
+                // A fallback frame that cannot be extracted (zero tolerance often fails at exactly
+                // the video's end) is skipped: the finding then still renders without an arrow.
+                // Only a failure at `t` itself is an error.
+                let message = try describe(error)
+                if position > 0 { continue }
+                outcome.errorMessage = message
                 break
             }
             if position == 0 { used = jpeg }
