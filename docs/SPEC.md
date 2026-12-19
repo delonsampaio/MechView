@@ -120,7 +120,7 @@ Config (all editable in the Playground):
 - **Timestamps:** Gemini's native format is `MM:SS`; sub-second values are not documented as reliable. M1 keeps `timestamp_seconds` and logs the drift on the validation clips. If drift is bad, switch the schema to `timestamp_mm_ss` and parse client-side.
 
 ### 6.3 Frame extraction (app target)
-`AVAssetImageGenerator` on `original.<ext>` (full quality) with `requestedTimeToleranceBefore/After = .zero`, `appliesPreferredTrackTransform = true`, async `image(at:)`. Clamp timestamp to `[0, duration]`. Encode JPEG ~0.85, long edge ≤ 1600 px.
+`AVAssetImageGenerator` on `original.<ext>` (full quality) with `requestedTimeToleranceBefore/After = .zero`, `appliesPreferredTrackTransform = true`, async `image(at:)`. Clamp the time to `[0, end − one frame]`, where `end` is the VIDEO track's own end (audio can outlast video on iPhone clips; a zero-tolerance request at or past the end fails), and retry once a few frames earlier if the last frame still cannot be read. Encode JPEG ~0.85, long edge ≤ 1600 px.
 
 ### 6.4 Pass 2 — frame → `box_2d`
 One call per finding: `contents: [ {text: task prompt}, {inlineData: jpeg} ]` — **text first, then the single image**. The prompt gives `component` and `visual_target_hint` and asks for JSON (§7.2). Coordinates are normalized `0–1000`, `[ymin, xmin, ymax, xmax]`. Google's docs are inconsistent on single-image part order (some examples put the text first, general guidance says media first), and the API accepts both. The owner's convention (text first) stays as the default and lives in one `PromptBuilder` constant, so it can be flipped and compared on clip 1 if arrows look off.
