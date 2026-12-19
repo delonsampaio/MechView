@@ -31,6 +31,10 @@ struct AnnotatedImageRenderer: Annotating {
         static let boxLineWidth: CGFloat = 0.004
         /// White border added on each side of the arrow and of the box outline.
         static let outlineWidth: CGFloat = 0.004
+        /// Thin dark border outside the white one, so the callout also reads on white and very
+        /// bright frames (where the white halo and the yellow alone have almost no contrast).
+        static let darkOutlineWidth: CGFloat = 0.002
+        static let darkOutlineAlpha: CGFloat = 0.6
     }
 
     @concurrent
@@ -58,14 +62,22 @@ struct AnnotatedImageRenderer: Annotating {
             let cg = context.cgContext
             cg.setLineJoin(.round)
 
-            // Box outline: white halo underneath, severity colour on top.
-            let halo = UIColor.white.cgColor
-            cg.setStrokeColor(halo)
-            cg.setLineWidth(short * (Scale.boxLineWidth + 2 * Scale.outlineWidth))
-            cg.stroke(boxRect)
+            // Box outline: dark border, white halo, severity colour on top. A stroke is centred on
+            // its path, so the path is the box pushed outward by half the full stroke width: the
+            // whole outline then lies outside the box and never covers a small defect inside it.
+            let colourWidth = short * Scale.boxLineWidth
+            let haloWidth = colourWidth + 2 * short * Scale.outlineWidth
+            let darkWidth = haloWidth + 2 * short * Scale.darkOutlineWidth
+            let outline = boxRect.insetBy(dx: -darkWidth / 2, dy: -darkWidth / 2)
+            cg.setStrokeColor(Self.darkOutline.cgColor)
+            cg.setLineWidth(darkWidth)
+            cg.stroke(outline)
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(haloWidth)
+            cg.stroke(outline)
             cg.setStrokeColor(colour.cgColor)
-            cg.setLineWidth(short * Scale.boxLineWidth)
-            cg.stroke(boxRect)
+            cg.setLineWidth(colourWidth)
+            cg.stroke(outline)
 
             guard case .arrow(let arrow) = callout else { return }
             Self.drawArrow(arrow, in: cg, short: short, colour: colour)
@@ -74,13 +86,15 @@ struct AnnotatedImageRenderer: Annotating {
         return data
     }
 
+    private static let darkOutline = UIColor(white: 0, alpha: Scale.darkOutlineAlpha)
+
     private static func uiColor(for severity: Severity) -> UIColor {
         let c = rgb(for: severity)
         return UIColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1)
     }
 
     /// Shaft from tail to the head's base, filled triangular head with its apex at the tip.
-    /// A white stroke is laid under both so the arrow reads on any background.
+    /// A white stroke, then a thin dark one, is laid under both so the arrow reads on any background.
     private static func drawArrow(_ arrow: Arrow, in cg: CGContext, short: CGFloat, colour: UIColor) {
         let dx = arrow.tip.x - arrow.tail.x
         let dy = arrow.tip.y - arrow.tail.y
@@ -99,18 +113,21 @@ struct AnnotatedImageRenderer: Annotating {
 
         let shaftWidth = short * Scale.shaftWidth
         let border = short * Scale.outlineWidth
+        let darkBorder = short * Scale.darkOutlineWidth
 
-        // White outline underneath.
-        cg.setStrokeColor(UIColor.white.cgColor)
-        cg.setFillColor(UIColor.white.cgColor)
-        cg.setLineCap(.round)
-        cg.setLineWidth(shaftWidth + 2 * border)
-        cg.move(to: arrow.tail)
-        cg.addLine(to: base)
-        cg.strokePath()
-        cg.setLineWidth(2 * border)
-        cg.addPath(head)
-        cg.drawPath(using: .fillStroke)
+        // Dark outline underneath, then the white one.
+        for (outline, extra) in [(darkOutline, border + darkBorder), (UIColor.white, border)] {
+            cg.setStrokeColor(outline.cgColor)
+            cg.setFillColor(outline.cgColor)
+            cg.setLineCap(.round)
+            cg.setLineWidth(shaftWidth + 2 * extra)
+            cg.move(to: arrow.tail)
+            cg.addLine(to: base)
+            cg.strokePath()
+            cg.setLineWidth(2 * extra)
+            cg.addPath(head)
+            cg.drawPath(using: .fillStroke)
+        }
 
         // Severity colour on top.
         cg.setStrokeColor(colour.cgColor)

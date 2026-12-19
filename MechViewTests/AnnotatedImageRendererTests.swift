@@ -51,9 +51,15 @@ struct AnnotatedImageRendererTests {
                 && abs(p.b - Int(target.b)) <= AnnotatedImageRendererTests.tolerance
         }
 
-        func isGrey(_ x: Int, _ y: Int) -> Bool {
+        func isGrey(_ x: Int, _ y: Int, tolerance: Int = 6) -> Bool {
             let p = rgb(x, y)
-            return [p.r, p.g, p.b].allSatisfy { abs($0 - AnnotatedImageRendererTests.grey) <= 6 }
+            return [p.r, p.g, p.b].allSatisfy { abs($0 - AnnotatedImageRendererTests.grey) <= tolerance }
+        }
+
+        /// All three channels at or below `limit`.
+        func isDarkerThan(_ limit: Int, _ x: Int, _ y: Int) -> Bool {
+            let p = rgb(x, y)
+            return [p.r, p.g, p.b].allSatisfy { $0 < limit }
         }
 
         /// Pixels in `region` (clipped to the image) that are close to the severity colour.
@@ -71,14 +77,15 @@ struct AnnotatedImageRendererTests {
         var all: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
     }
 
-    /// A solid mid-grey JPEG whose pixel size is exactly `width` x `height`, whatever the device scale.
-    private static func greyFrame(width: Int, height: Int, scale: CGFloat = 1) -> Data {
+    /// A solid JPEG (mid-grey unless `level` says otherwise) whose pixel size is exactly `width` x `height`,
+    /// whatever the device scale.
+    private static func greyFrame(width: Int, height: Int, scale: CGFloat = 1, level: Int = grey) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
         let size = CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)
         return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 1.0) { context in
-            UIColor(white: CGFloat(grey) / 255, alpha: 1).setFill()
+            UIColor(white: CGFloat(level) / 255, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: size))
         }
     }
@@ -150,19 +157,20 @@ struct AnnotatedImageRendererTests {
         let raster = try Raster(jpeg: output)
         let outline = CGRect(x: 20, y: 20, width: 960, height: 960)
 
-        // The outline exists: the middle of each edge is red.
-        #expect(raster.matches(500, 20, AnnotatedImageRenderer.rgb(for: .red)))
-        #expect(raster.matches(500, 980, AnnotatedImageRenderer.rgb(for: .red)))
-        #expect(raster.matches(20, 500, AnnotatedImageRenderer.rgb(for: .red)))
-        #expect(raster.matches(980, 500, AnnotatedImageRenderer.rgb(for: .red)))
+        // The outline exists and lies OUTSIDE the box: its colour is centred 8 px beyond each edge
+        // (half of the 16 px total stroke width).
+        #expect(raster.matches(500, 12, AnnotatedImageRenderer.rgb(for: .red)))
+        #expect(raster.matches(500, 988, AnnotatedImageRenderer.rgb(for: .red)))
+        #expect(raster.matches(12, 500, AnnotatedImageRenderer.rgb(for: .red)))
+        #expect(raster.matches(988, 500, AnnotatedImageRenderer.rgb(for: .red)))
 
-        // Outside the outline band the frame is still the original grey.
-        for (x, y) in [(500, 4), (4, 500), (995, 500), (500, 995), (3, 3), (996, 996)] {
-            #expect(raster.isGrey(x, y), "(\(x),\(y)) is not grey: \(raster.rgb(x, y))")
+        // Outside the outline band, and just inside the box, the frame is still the original grey.
+        for (x, y) in [(500, 1), (1, 500), (998, 500), (500, 998), (1, 1), (998, 998), (500, 24), (24, 500)] {
+            #expect(raster.isGrey(x, y, tolerance: 14), "(\(x),\(y)) is not grey: \(raster.rgb(x, y))")
         }
-        // No arrow anywhere: the only red pixels are on the outline (within a few px of the edge).
+        // No arrow anywhere: the only red pixels are on the outline, outside the box.
         let outer = raster.coloured(.red, in: raster.all).filter { p in
-            !outline.insetBy(dx: -6, dy: -6).contains(p) || outline.insetBy(dx: 6, dy: 6).contains(p)
+            !outline.insetBy(dx: -14, dy: -14).contains(p) || outline.contains(p)
         }
         #expect(outer.isEmpty, "found \(outer.count) red px away from the outline")
     }
@@ -176,7 +184,9 @@ struct AnnotatedImageRendererTests {
         let own = raster.coloured(severity, in: raster.all)
         #expect(own.count > 600, "\(severity) drew only \(own.count) px of its own colour")
         for other in Severity.allCases where other != severity {
-            #expect(raster.coloured(other, in: raster.all).isEmpty, "\(severity) frame contains \(other) pixels")
+            // JPEG chroma bleed on the dark outline puts a handful of stray pixels near another colour.
+            let stray = raster.coloured(other, in: raster.all).count
+            #expect(stray < 40, "\(severity) frame contains \(stray) \(other) pixels")
         }
     }
 
@@ -236,6 +246,58 @@ struct AnnotatedImageRendererTests {
 
         // No arrow pixel is inside the box.
         #expect(raster.coloured(testCase.severity, in: boxRect.insetBy(dx: 7, dy: 7)).isEmpty)
+
+        // Direction: the head (a filled triangle) is at the tip, only the thin shaft at the tail,
+        // so a reversed arrow would swap these counts. Both distances are symmetric, this is not.
+        func count(near point: CGPoint) -> Int { arrowPixels.filter { distance($0, point) <= short * 0.05 }.count }
+        let atTip = count(near: arrow.tip), atTail = count(near: arrow.tail)
+        #expect(Double(atTip) > Double(atTail) * 1.5, "head side has \(atTip) px, tail side \(atTail) px")
+    }
+
+    /// The box stroke lies outside the box, so a tiny defect inside it is never covered.
+    @Test func boxStrokeStaysOutsideATinyBox() async throws {
+        let input = Self.greyFrame(width: 1000, height: 1000)
+        // 20 x 20 px box at the centre.
+        let output = try await AnnotatedImageRenderer().annotate(
+            frameJPEG: input, box: try Self.box(490, 490, 510, 510), severity: .red)
+        let raster = try Raster(jpeg: output)
+        // The pixels just inside each edge (2 px in, 4 px in) keep the frame's grey.
+        for inset in [2, 4] {
+            for offset in stride(from: 490 + inset, through: 509 - inset, by: 2) {
+                for (x, y) in [(offset, 490 + inset), (offset, 509 - inset), (490 + inset, offset), (509 - inset, offset)] {
+                    #expect(raster.isGrey(x, y, tolerance: 20), "(\(x),\(y)) inside the box is \(raster.rgb(x, y))")
+                }
+            }
+        }
+        // ...while the outline itself is there, just outside.
+        #expect(!raster.coloured(.red, in: CGRect(x: 480, y: 495, width: 6, height: 10)).isEmpty, "outline left of the box")
+    }
+
+    @Test(arguments: [0, 255], Severity.allCases)
+    func arrowStaysVisibleOnBlackAndWhiteFrames(_ level: Int, _ severity: Severity) async throws {
+        let output = try await AnnotatedImageRenderer().annotate(
+            frameJPEG: Self.greyFrame(width: 1000, height: 1000, level: level),
+            box: try Self.box(450, 450, 550, 550), severity: severity)
+        let raster = try Raster(jpeg: output)
+        let above = raster.coloured(severity, in: CGRect(x: 470, y: 300, width: 60, height: 140))
+        #expect(above.count > 300, "\(severity) arrow on a \(level) frame: only \(above.count) px")
+        // The box outline shows too.
+        #expect(!raster.coloured(severity, in: CGRect(x: 430, y: 480, width: 20, height: 40)).isEmpty)
+    }
+
+    /// On a white frame the white halo vanishes, so a thin dark outline sits outside it.
+    @Test func darkOutlineSeparatesArrowAndBoxFromAWhiteFrame() async throws {
+        let output = try await AnnotatedImageRenderer().annotate(
+            frameJPEG: Self.greyFrame(width: 1000, height: 1000, level: 255),
+            box: try Self.box(450, 450, 550, 550), severity: .yellow)
+        let raster = try Raster(jpeg: output)
+        // Arrow: vertical shaft above the box, centred on x = 500. The dark band lies 8 to 10 px from its axis.
+        #expect(raster.isDarkerThan(185, 509, 370), "no dark outline beside the shaft: \(raster.rgb(509, 370))")
+        #expect(raster.isDarkerThan(185, 491, 370), "no dark outline beside the shaft: \(raster.rgb(491, 370))")
+        // Box: the dark band is 14 to 16 px outside the left edge.
+        #expect(raster.isDarkerThan(185, 435, 520), "no dark outline outside the box: \(raster.rgb(435, 520))")
+        // Far from both, the white frame is untouched.
+        #expect(!raster.isDarkerThan(240, 100, 100))
     }
 
     @Test func undecodableDataThrows() async {
