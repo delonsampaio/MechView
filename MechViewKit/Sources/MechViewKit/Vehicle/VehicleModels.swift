@@ -82,13 +82,17 @@ public struct Recall: Codable, Sendable, Equatable {
 /// The outcome of a model-level recall lookup, with what was asked so a stale result can be recognised.
 public struct RecallLookup: Codable, Sendable, Equatable {
     public enum Status: Codable, Sendable, Equatable {
-        /// Recalls found, or a catalog/override name that returned zero.
+        /// Recalls found: `recalls` always has at least one entry. NHTSA cannot confirm "zero recalls"
+        /// (its empty reply is the same for a model with none and for a name it does not know), so an empty
+        /// answer is never `.checked`. (Files from earlier builds may hold a checked zero; read it as `.noMatch`.)
         case checked
-        /// NHTSA has no records under the vPIC name: none exist, or the name differs.
+        /// NHTSA returned nothing under every name asked (the vPIC name, a picked name, or "None of these"):
+        /// none exist, or NHTSA does not recognise the name. Never shown as "0 recalls".
         case noMatch
         /// The lookup failed or was not possible.
         case notChecked(reason: String)
-        /// The user must choose one of these catalog model names.
+        /// The user must choose one of these recall-catalog model names; each was probed and returned at
+        /// least one recall. Never auto-picked, even when there is only one.
         case needsModelPick(candidates: [String])
     }
 

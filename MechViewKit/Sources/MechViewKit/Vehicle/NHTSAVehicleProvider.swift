@@ -1,6 +1,7 @@
 import Foundation
 
-/// NHTSA-backed `VehicleDataProvider`: vPIC decode, and model-level recalls bridged through NHTSA's recall catalog.
+/// NHTSA-backed `VehicleDataProvider`: vPIC decode, and model-level recalls (direct first, the recall catalog
+/// only as a source of names to probe).
 public struct NHTSAVehicleProvider: VehicleDataProvider {
     private let transport: any HTTPTransport
     private let now: @Sendable () -> Date
@@ -43,11 +44,22 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
 
     // MARK: Recalls
 
+    /// Most extra recallsByVehicle calls (same-name tries plus look-alike probes) after the direct call
+    /// came back empty.
+    static let maxProbes = 6
+
     /// Throws only `CancellationError`; every other failure is returned as `.notChecked` / `.noMatch`.
     ///
-    /// `modelOverride` is TRUSTED as a recall-catalog name: it skips the catalog and an empty answer counts as
-    /// `.checked` with zero recalls. Callers must only pass a name the user picked from the offered
-    /// `.needsModelPick` list, never free text.
+    /// Direct first: recallsByVehicle under the vPIC make/model/year. Recalls found => `.checked`. A clean empty
+    /// answer (HTTP 400 or 200 with no results; NHTSA gives it both for a model with no recalls and for a name it
+    /// does not know) => the recall catalog is consulted: names equal to the vPIC name after alphanumeric folding
+    /// are tried automatically, other look-alikes are probed (most similar first, at most `maxProbes` calls in
+    /// all) and only those that return recalls are offered as `.needsModelPick`, never auto-picked. Nothing found
+    /// => `.noMatch`. A transport/HTTP/unreadable failure on the direct call => `.notChecked` with no catalog step.
+    /// `.checked` always carries at least one recall.
+    ///
+    /// `modelOverride` (a name the user picked from the offered list) skips all of that: one call, and an empty
+    /// answer is `.noMatch`.
     public func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup {
         let year = vehicle.modelYear.trimmingCharacters(in: .whitespacesAndNewlines)
         let make = vehicle.make.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -65,34 +77,56 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         }
         try Task.checkCancellation()
 
-        // The user chose this name from the offered catalog list: treat it like an exact catalog match.
-        if let override {
-            return try await recallsStep(year: year, make: make, model: override, fromCatalog: true, result)
+        // Direct call (under the user's pick, or the vPIC name).
+        switch try await recallsStep(year: year, make: make, model: lookupModel) {
+        case .found(let recalls): return result(.checked, recalls: recalls)
+        case .failed(let reason): return result(.notChecked(reason: reason))
+        case .empty where override != nil: return result(.noMatch)
+        case .empty: break
         }
 
-        let catalog: [String]
-        switch try await fetchCatalog(year: year, make: make) {
-        case .failure(let reason): return result(.notChecked(reason: reason))
-        case .success(let models): catalog = models
+        // The direct call was a clean empty: the catalog may know a spelling that has recalls.
+        guard case .success(let catalog) = try await fetchCatalog(year: year, make: make) else {
+            return result(.noMatch)
+        }
+        let plan = ModelMatcher.plan(for: vPICModel, in: catalog)
+        var budget = Self.maxProbes
+
+        for name in plan.sameName {
+            guard budget > 0 else { break }
+            budget -= 1
+            try Task.checkCancellation()
+            switch try await recallsStep(year: year, make: make, model: name) {
+            case .found(let recalls): return result(.checked, model: name, recalls: recalls)
+            case .failed(let reason): return result(.notChecked(reason: reason))
+            case .empty: continue
+            }
         }
 
-        switch ModelMatcher.match(vPICModel, in: catalog) {
-        case .exact(let name):
-            return try await recallsStep(year: year, make: make, model: name, fromCatalog: true, result)
-        case .candidates(let list) where !list.isEmpty:
-            return result(.needsModelPick(candidates: list))
-        case .candidates, .none:
-            return try await recallsStep(year: year, make: make, model: vPICModel, fromCatalog: false, result)
+        var withRecalls: [String] = []
+        for name in plan.lookAlikes {
+            guard budget > 0 else { break }
+            budget -= 1
+            try Task.checkCancellation()
+            switch try await recallsStep(year: year, make: make, model: name) {
+            case .found: withRecalls.append(name)
+            case .empty: continue
+            case .failed(let reason):
+                // Stop probing; what was already found is still real, otherwise the lookup is incomplete.
+                return withRecalls.isEmpty
+                    ? result(.notChecked(reason: reason)) : result(.needsModelPick(candidates: withRecalls))
+            }
         }
+        return withRecalls.isEmpty ? result(.noMatch) : result(.needsModelPick(candidates: withRecalls))
     }
 
-    /// "None of these": recallsByVehicle under the vPIC model name, no catalog step. The name is not a catalog
-    /// name, so an empty answer is `.noMatch` (never a checked zero).
+    /// "None of these": recallsByVehicle under the vPIC model name, no catalog step. An empty answer is
+    /// `.noMatch` (never a checked zero).
     public func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {
         let year = vehicle.modelYear.trimmingCharacters(in: .whitespacesAndNewlines)
         let make = vehicle.make.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = vehicle.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        func result(_ status: RecallLookup.Status, model: String = model, recalls: [Recall] = []) -> RecallLookup {
+        func result(_ status: RecallLookup.Status, recalls: [Recall] = []) -> RecallLookup {
             RecallLookup(status: status, queriedMake: make, queriedModel: model, queriedYear: year,
                          recalls: recalls, fetchedAt: now())
         }
@@ -100,22 +134,25 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
             return result(.notChecked(reason: "missing year, make or model"))
         }
         try Task.checkCancellation()
-        return try await recallsStep(year: year, make: make, model: model, fromCatalog: false, result)
+        switch try await recallsStep(year: year, make: make, model: model) {
+        case .found(let recalls): return result(.checked, recalls: recalls)
+        case .empty: return result(.noMatch)
+        case .failed(let reason): return result(.notChecked(reason: reason))
+        }
     }
 
-    /// recallsByVehicle. `fromCatalog` decides what an empty answer means: a catalog name with no records is a
-    /// checked zero; the raw vPIC name with no records is only "no match".
-    private func recallsStep(
-        year: String, make: String, model: String, fromCatalog: Bool,
-        _ result: (RecallLookup.Status, String, [Recall]) -> RecallLookup
-    ) async throws -> RecallLookup {
+    /// What one recallsByVehicle call said. `.empty` is only the documented clean empty reply (HTTP 200 or 400
+    /// with a complete, empty `results`); it never means "checked, no recalls".
+    private enum StepOutcome { case found([Recall]), empty, failed(String) }
+
+    private func recallsStep(year: String, make: String, model: String) async throws -> StepOutcome {
         let request = Self.apiRequest(
             path: "/recalls/recallsByVehicle", query: [("make", make), ("model", model), ("modelYear", year)])
         let reply: (Data, HTTPURLResponse)
         do {
             reply = try await send(request)
         } catch let error as VehicleLookupError {
-            return result(.notChecked(reason: Self.reason(error)), model, [])
+            return .failed(Self.reason(error))
         }
         try Task.checkCancellation()
 
@@ -125,14 +162,14 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
         }
         switch (response.statusCode, envelope) {
         case (200, let envelope?) where !envelope.results.isEmpty:
-            return result(.checked, model, envelope.results.map(\.recall))
+            return .found(envelope.results.map(\.recall))
         case (200, let envelope?) where envelope.results.isEmpty,
              (400, let envelope?) where envelope.results.isEmpty:
-            return result(fromCatalog ? .checked : .noMatch, model, [])
+            return .empty
         case (200, nil), (400, _):
-            return result(.notChecked(reason: Self.reason(.unreadableReply)), model, [])
+            return .failed(Self.reason(.unreadableReply))
         case (let status, _):
-            return result(.notChecked(reason: Self.reason(.http(status))), model, [])
+            return .failed(Self.reason(.http(status)))
         }
     }
 
