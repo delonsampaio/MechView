@@ -42,8 +42,44 @@ struct FindingSorterTests {
     }
 
     @Test func fullyEqualFindingsKeepInputOrder() {
-        let input = [finding("a", at: 5), finding("b", at: 5), finding("c", at: 5)]
-        #expect(FindingSorter.sorted(input).map(\.id) == ["a", "b", "c"])
+        // 23 equal findings whose ids are deliberately not in alphabetical order.
+        let ids = (0..<23).map { "n\(($0 * 7) % 23)" }
+        #expect(ids != ids.sorted())
+        let input = ids.map { finding($0, .yellow, .reliability, at: 5) }
+        #expect(FindingSorter.sorted(input).map(\.id) == ids)
+        #expect(FindingSorter.assigningIDs(input, videoDuration: nil).map(\.component) == ids.map { "c-\($0)" })
+    }
+
+    @Test func nonFiniteTimestampsSortDeterministically() {
+        // Within each severity/category group the sanitized keys are distinct, so the
+        // expected order does not depend on input order.
+        let input = [
+            finding("safe-5", .red, .safety, at: 5),
+            finding("safe-nan", .red, .safety, at: .nan),
+            finding("safe-2", .red, .safety, at: 2),
+            finding("rel-inf", .red, .reliability, at: .infinity),
+            finding("rel-1", .red, .reliability, at: 1),
+            finding("y-neginf", .yellow, .safety, at: -.infinity),
+            finding("y-3", .yellow, .safety, at: 3),
+        ]
+        let expected = ["safe-nan", "safe-2", "safe-5", "rel-inf", "rel-1", "y-neginf", "y-3"]
+        let first = FindingSorter.sorted(input).map(\.id)
+        #expect(first == expected)
+        #expect(FindingSorter.sorted(input).map(\.id) == first)
+        var rng = SeededGenerator(seed: 42)
+        for _ in 0..<20 {
+            #expect(FindingSorter.sorted(input.shuffled(using: &rng)).map(\.id) == expected)
+        }
+    }
+
+    @Test func assigningIDsMapsInfinityToZeroWithoutDurationAndToDurationWithOne() {
+        let input = [finding("inf", at: .infinity), finding("ok", at: 4)]
+        let open = FindingSorter.assigningIDs(input, videoDuration: nil)
+        #expect(timestamps(open) == ["c-inf": 0, "c-ok": 4])
+        let bounded = FindingSorter.assigningIDs(input, videoDuration: 60)
+        #expect(timestamps(bounded) == ["c-inf": 60, "c-ok": 4])
+        let negInf = FindingSorter.assigningIDs([finding("n", at: -.infinity)], videoDuration: nil)
+        #expect(negInf[0].timestampSeconds == 0)
     }
 
     @Test func sortedHandlesEmptyInput() {
@@ -87,5 +123,19 @@ struct FindingSorterTests {
         #expect(byComponent["c-nan"] == 0)
         #expect(byComponent["c-big"] == 999)
         #expect(byComponent["c-ok"] == 10)
+    }
+}
+
+/// Seeded generator so shuffled inputs are reproducible.
+private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

@@ -62,11 +62,18 @@ public enum ArrowGeometry {
     /// The callout for a defect `box` (pixels) on an image of `imageSize`.
     ///
     /// Sides are ranked by free space beyond the box edge (ties: top, left, right, bottom).
-    /// The first side that fits a tip just outside the edge plus a tail of at least the
-    /// minimum length wins; if none does, only the outline is drawn.
+    /// For each side in turn the tip sits at the middle of the box edge, offset outward by the
+    /// gap; it is never moved sideways, so the arrow always points at the box. Only the tail is
+    /// clamped into the image inset, which may tilt the shaft. A side fails when the tip would
+    /// be less than 1 px inside the image, the tail is shorter than the minimum, or the shaft
+    /// would touch the box; if every side fails, or any input is not finite, only the outline
+    /// is drawn.
     public static func callout(for box: CGRect, imageSize: CGSize) -> Callout {
+        guard imageSize.width.isFinite, imageSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              box.minX.isFinite, box.minY.isFinite, box.maxX.isFinite, box.maxY.isFinite
+        else { return .outlineOnly }
         let short = min(imageSize.width, imageSize.height)
-        guard short > 0 else { return .outlineOnly }
         let gap = short * gapFraction
         let inset = short * insetFraction
         let tailLength = short * tailFraction
@@ -86,13 +93,35 @@ public enum ArrowGeometry {
         for (_, side, _) in ranked {
             let d = side.outward
             let edge = side.edgeMidpoint(of: box)
-            let tip = clamped(CGPoint(x: edge.x + d.dx * gap, y: edge.y + d.dy * gap))
-            // Clamping must not pull the tip back onto or into the box.
-            guard (tip.x - edge.x) * d.dx + (tip.y - edge.y) * d.dy > 0 else { continue }
+            let tip = CGPoint(x: edge.x + d.dx * gap, y: edge.y + d.dy * gap)
+            guard tip.x >= 1, tip.x <= imageSize.width - 1,
+                  tip.y >= 1, tip.y <= imageSize.height - 1 else { continue }
             let tail = clamped(CGPoint(x: tip.x + d.dx * tailLength, y: tip.y + d.dy * tailLength))
             guard hypot(tail.x - tip.x, tail.y - tip.y) >= minTail else { continue }
+            guard !segmentTouches(box, from: tail, to: tip) else { continue }
             return .arrow(Arrow(tail: tail, tip: tip))
         }
         return .outlineOnly
+    }
+
+    /// Does the closed segment `a`-`b` touch the closed `rect`? (Slab test.)
+    private static func segmentTouches(_ rect: CGRect, from a: CGPoint, to b: CGPoint) -> Bool {
+        var t0: CGFloat = 0, t1: CGFloat = 1
+        let axes: [(p: CGFloat, d: CGFloat, lo: CGFloat, hi: CGFloat)] = [
+            (a.x, b.x - a.x, rect.minX, rect.maxX),
+            (a.y, b.y - a.y, rect.minY, rect.maxY),
+        ]
+        for axis in axes {
+            if axis.d == 0 {
+                if axis.p < axis.lo || axis.p > axis.hi { return false }
+            } else {
+                var ta = (axis.lo - axis.p) / axis.d, tb = (axis.hi - axis.p) / axis.d
+                if ta > tb { swap(&ta, &tb) }
+                t0 = max(t0, ta)
+                t1 = min(t1, tb)
+                if t0 > t1 { return false }
+            }
+        }
+        return true
     }
 }

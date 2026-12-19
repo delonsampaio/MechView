@@ -57,7 +57,8 @@ public struct Finding: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
+        // The model's id is never used (the client assigns f1, f2, ...), so a bad one must not drop the finding.
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
         component = try c.decode(String.self, forKey: .component)
         severity = try c.decode(Severity.self, forKey: .severity)
         category = try c.decode(FindingCategory.self, forKey: .category)

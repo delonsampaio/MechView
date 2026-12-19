@@ -95,6 +95,94 @@ struct Pass1DecoderTests {
         #expect(!result.dropped[0].reason.isEmpty)
     }
 
+    /// A finding JSON with one line replaced or removed, for lenient/strict decoding checks.
+    private func findingJSON(replacing key: String, with line: String?) -> String {
+        var lines = findingJSON(id: "ok").split(separator: "\n").map(String.init)
+        if let index = lines.firstIndex(where: { $0.contains("\"\(key)\":") }) {
+            if let line { lines[index] = line } else { lines.remove(at: index) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @Test(arguments: [
+        #""id": null,"#,
+        #""id": 7,"#,
+        #""id": ["a"],"#,
+        nil,   // key missing
+    ])
+    func missingNullOrNonStringIDDoesNotDropTheFinding(idLine: String?) throws {
+        let json = #"{"findings": [\#(findingJSON(replacing: "id", with: idLine)), \#(findingJSON(id: "b"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.dropped.isEmpty)
+        #expect(result.findings.map(\.id) == ["", "b"])
+        #expect(result.findings[0].component == "Front Left Brake Pads")
+    }
+
+    @Test func badCategoryDropsOnlyThatElement() throws {
+        let bad = findingJSON(replacing: "category", with: #""category": "cosmetic","#)
+        let json = #"{"findings": [\#(findingJSON(id: "a")), \#(bad), \#(findingJSON(id: "c"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a", "c"])
+        #expect(result.dropped.map(\.index) == [1])
+    }
+
+    @Test func missingRequiredFieldDropsOnlyThatElement() throws {
+        let bad = findingJSON(replacing: "component", with: nil)
+        let json = #"{"findings": [\#(findingJSON(id: "a")), \#(bad), \#(findingJSON(id: "c"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a", "c"])
+        #expect(result.dropped.map(\.index) == [1])
+    }
+
+    @Test func wrongTypedFieldDropsOnlyThatElement() throws {
+        let bad = findingJSON(replacing: "measured_value", with: #""measured_value": 2,"#)
+        let json = #"{"findings": [\#(findingJSON(id: "a")), \#(bad), \#(findingJSON(id: "c"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a", "c"])
+        #expect(result.dropped.map(\.index) == [1])
+    }
+
+    @Test func nonObjectElementDropsOnlyThatElement() throws {
+        let json = #"{"findings": [\#(findingJSON(id: "a")), null, \#(findingJSON(id: "c"))]}"#
+        let result = try Pass1Decoder.decode(data(json))
+        #expect(result.findings.map(\.id) == ["a", "c"])
+        #expect(result.dropped.map(\.index) == [1])
+    }
+
+    @Test func droppedFindingAndDecodingAreEquatableAndCodable() throws {
+        let decoding = Pass1Decoding(
+            findings: [Finding(
+                id: "f1", component: "Wipers", severity: .green, category: .maintenance,
+                timestampSeconds: 3, techTranscript: "t", customerSummary: "c", visualTargetHint: "h"
+            )],
+            dropped: [DroppedFinding(index: 2, reason: "bad")]
+        )
+        let encoded = try JSONEncoder().encode(decoding)
+        #expect(try JSONDecoder().decode(Pass1Decoding.self, from: encoded) == decoding)
+        #expect(DroppedFinding(index: 1, reason: "x") != DroppedFinding(index: 2, reason: "x"))
+    }
+
+    @Test func findingsRoundTripWithSnakeCaseKeys() throws {
+        let findings = [
+            Finding(
+                id: "f1", component: "Front Left Brake Pads", severity: .red, category: .safety,
+                timestampSeconds: 14.5, measuredValue: "2 mm", dtcCodes: ["P0420"],
+                techTranscript: "t", customerSummary: "c", visualTargetHint: "h"
+            ),
+            Finding(
+                id: "f2", component: "Wipers", severity: .green, category: .maintenance,
+                timestampSeconds: 3, techTranscript: "t2", customerSummary: "c2", visualTargetHint: "h2"
+            ),
+        ]
+        let encoded = try JSONEncoder().encode(findings)
+        let json = String(decoding: encoded, as: UTF8.self)
+        for key in ["timestamp_seconds", "measured_value", "dtc_codes", "tech_transcript",
+                    "customer_summary", "visual_target_hint"] {
+            #expect(json.contains("\"\(key)\""), "missing \(key)")
+        }
+        #expect(try JSONDecoder().decode([Finding].self, from: encoded) == findings)
+    }
+
     @Test func emptyFindingsIsValid() throws {
         let result = try Pass1Decoder.decode(data(#"{"findings": []}"#))
         #expect(result.findings.isEmpty)

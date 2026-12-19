@@ -15,9 +15,13 @@ public struct Pass2Result: Codable, Sendable, Equatable {
         self.label = label
     }
 
-    /// The box only if it passes `NormalizedBox` validation; otherwise treat as not found.
+    /// The box only if `found` is true and `box_2d` passes `NormalizedBox` validation.
+    ///
+    /// Callers use `validBox` alone as the "located" signal (SPEC §6.4, §7.2): `nil` means
+    /// fall back to no arrow, whatever `found` or `box_2d` say on their own.
     public var validBox: NormalizedBox? {
-        box2d.flatMap(NormalizedBox.init(array:))
+        guard found else { return nil }
+        return box2d.flatMap(NormalizedBox.init(array:))
     }
 
     private enum CodingKeys: String, CodingKey {

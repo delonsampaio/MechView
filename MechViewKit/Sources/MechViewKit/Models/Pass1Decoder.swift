@@ -1,7 +1,7 @@
 import Foundation
 
 /// A finding that failed to decode and was skipped, with its position in the model's array.
-public struct DroppedFinding: Sendable {
+public struct DroppedFinding: Sendable, Equatable, Codable {
     public var index: Int
     public var reason: String
 
@@ -11,7 +11,7 @@ public struct DroppedFinding: Sendable {
     }
 }
 
-public struct Pass1Decoding: Sendable {
+public struct Pass1Decoding: Sendable, Equatable, Codable {
     public var findings: [Finding]
     public var dropped: [DroppedFinding]
 

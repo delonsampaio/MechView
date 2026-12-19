@@ -10,10 +10,17 @@ struct NormalizedBoxTests {
     }
 
     @Test func yComesBeforeX() throws {
-        let box = try #require(NormalizedBox(array: [100, 200, 300, 400]))
-        #expect(box.ymin == 100 && box.xmin == 200 && box.ymax == 300 && box.xmax == 400)
-        let rect = box.pixelRect(in: CGSize(width: 1000, height: 2000))
-        #expect(rect == CGRect(x: 200, y: 200, width: 200, height: 400))
+        // [ymin, xmin, ymax, xmax]: y first. Asymmetric values so swapping x/y or the scales fails.
+        let box = try #require(NormalizedBox(array: [100, 300, 500, 800]))
+        #expect(box.ymin == 100 && box.xmin == 300 && box.ymax == 500 && box.xmax == 800)
+        let portrait = box.pixelRect(in: CGSize(width: 1000, height: 2000))
+        #expect(portrait == CGRect(x: 300, y: 200, width: 500, height: 800))
+    }
+
+    @Test func pixelRectInLandscape() throws {
+        let box = try #require(NormalizedBox(array: [100, 300, 500, 800]))
+        let landscape = box.pixelRect(in: CGSize(width: 2000, height: 1000))
+        #expect(landscape == CGRect(x: 600, y: 100, width: 1000, height: 400))
     }
 
     @Test func acceptsFullFrameBounds() {
@@ -54,6 +61,18 @@ struct NormalizedBoxTests {
         let result = try decode(#"{"found": true, "box_2d": [100, 200, 300, 400], "label": "left front pad"}"#)
         #expect(result.found)
         #expect(result.label == "left front pad")
+        #expect(result.validBox == NormalizedBox(array: [100, 200, 300, 400]))
+    }
+
+    @Test func pass2FoundFalseIgnoresAValidBox() throws {
+        let result = try decode(#"{"found": false, "box_2d": [100, 200, 300, 400]}"#)
+        #expect(result.found == false)
+        #expect(result.box2d == [100, 200, 300, 400])
+        #expect(result.validBox == nil)
+    }
+
+    @Test func pass2FoundTrueWithValidBoxStillReturnsIt() throws {
+        let result = try decode(#"{"found": true, "box_2d": [100, 200, 300, 400]}"#)
         #expect(result.validBox == NormalizedBox(array: [100, 200, 300, 400]))
     }
 

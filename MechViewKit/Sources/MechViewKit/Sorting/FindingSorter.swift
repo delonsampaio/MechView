@@ -4,16 +4,17 @@ import Foundation
 /// The model's own order and `id` values are never trusted.
 public enum FindingSorter {
     /// Red, then yellow, then green; within a severity safety, reliability, maintenance;
-    /// ties break by `timestampSeconds`, then by input order.
+    /// ties break by `timestampSeconds`, then by input order. Non-finite timestamps (NaN, ±infinity)
+    /// compare as 0 so the comparison is a valid strict weak ordering; the findings are returned unchanged.
     public static func sorted(_ f: [Finding]) -> [Finding] {
         stableSorted(f) { a, b in
             if a.severity != b.severity { return rank(a.severity) < rank(b.severity) }
             if a.category != b.category { return rank(a.category) < rank(b.category) }
-            return a.timestampSeconds < b.timestampSeconds
+            return sortKey(a.timestampSeconds) < sortKey(b.timestampSeconds)
         }
     }
 
-    /// Clamps timestamps (NaN and negatives to 0, and to `videoDuration` when given),
+    /// Clamps timestamps (non-finite values and negatives to 0, and to `videoDuration` when given),
     /// orders by timestamp (input order breaks ties) and replaces every `id` with
     /// `f1`, `f2`, ... so IDs are always unique and filename-safe.
     public static func assigningIDs(_ f: [Finding], videoDuration: Double?) -> [Finding] {
@@ -30,11 +31,15 @@ public enum FindingSorter {
         }
     }
 
+    /// +infinity still clamps to a known finite duration; anything non-finite that is left is 0.
     private static func clamp(_ t: Double, duration: Double?) -> Double {
-        if t.isNaN { return 0 }
-        var value = max(t, 0)
+        var value = t.isNaN ? 0 : max(t, 0)
         if let duration, duration.isFinite { value = min(value, max(duration, 0)) }
-        return value
+        return value.isFinite ? value : 0
+    }
+
+    private static func sortKey(_ t: Double) -> Double {
+        t.isFinite ? t : 0
     }
 
     private static func rank(_ s: Severity) -> Int {
