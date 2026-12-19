@@ -256,3 +256,29 @@ Common rules to paste at the top of EVERY segment: "Handheld phone-camera footag
 
 ### Prompt 7b — one prompt per clip (owner request 2026-12-19) [FOR GEMINI APP (Veo)]
 Single multi-shot prompt per clip; if the model caps length (~8 s) and rushes or drops lines, fall back to the segment prompts above. Clip text is in the chat reply of 2026-12-19; ground truth above still applies.
+
+---
+
+## Prompt 8 — Final Gate 4 review + enterprise seams audit [FOR VS CODE GEMINI]
+**Model: Carbon** (final whole-branch review). Run it only after Claude says the last Gate 4 fix round is pushed.
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/SPEC.md (including "Enterprise architectural seams"), @docs/ROADMAP.md and @docs/VALIDATION.md (real runs on a phone are recorded there).
+
+Part 1: Review the finished Milestone 1 implementation (do not suggest M2-M4 features). Key files:
+@MechViewKit/Sources/MechViewKit/Pipeline/ReportPipeline.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiVideoService.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiRESTClient.swift
+@MechViewKit/Sources/MechViewKit/Storage/FileInspectionStore.swift
+@MechViewKit/Sources/MechViewKit/Prompts/DefaultSystemInstruction.swift
+@MechViewKit/Sources/MechViewKit/Prompts/PromptBuilder.swift
+@MechViewKit/Sources/MechViewKit/Support/Redactor.swift
+@MechView/Screens/RunViewModels.swift
+@MechView/Media/AnnotatedImageRenderer.swift
+@MechView/App/AppEnvironment.swift
+Look for: data loss or stuck runs, double uploads, key exposure, wrong severity logic (brake pads red at 3 mm and under, tires red under 3/32", battery red under 12.0 V resting only, cosmetic vs body-rust rule), Swift 6 concurrency problems, Release-safety of debug fixtures, tests that could not fail. Cite file and line for each finding.
+
+Part 2: Audit the four enterprise seams listed in the spec section "Enterprise architectural seams" against the code: (1) multi-tenant scoping metadata on inspections, (2) non-destructive editable annotations (raw frame + editable annotation data vs only a baked image), (3) inspection lifecycle and audit timestamps separate from pipeline stage, (4) protocol boundaries (Gemini client and tools hook, inspection storage, provider/adapter seams). For each seam say: satisfied / partially / missing, with the file evidence, and classify any gap as "Bucket A" (tiny additive optional fields or protocol tweaks that cannot break tests or UI) or "Bucket B" (structural, defer until after the validation clips). Also say if anything in M1 hard-codes a single shop, single vehicle or single user in a way that would be costly to undo.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Order findings by severity (must-fix vs suggestion). Keep the answer under 900 words.
+```

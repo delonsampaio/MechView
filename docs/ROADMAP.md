@@ -2,6 +2,8 @@
 
 Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says otherwise.
 
+**Product direction (owner, 2026-12-19):** MechView's long-term goal is a full enterprise B2B Digital Vehicle Inspection (DVI) platform for independent shops, multi-location auto groups and dealerships, with an AI-first video walkaround at its core. We release strictly incrementally: finish and validate the M1 local POC, ship a simple rock-solid v1.0 for solo and small mechanics (M2), then layer team SaaS (M3, v2.0) and enterprise scale (M4, v3.0) on top without rewrites. Later milestones are direction, not commitments: nothing from M2-M4 is built or designed in detail until the owner approves that milestone. See SPEC "Enterprise architectural seams" for the few cheap boundaries M1 keeps.
+
 ## Process gates
 - [x] Gate 1 — repo + docs scaffold (2026-12-18)
 - [x] Gate 2 — Gemini research (Prompt 1) + VS Code spec review (Prompt 2) folded into `docs/SPEC.md` (2026-12-18)
@@ -30,20 +32,29 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 - [x] Validation matrix, first pass: 5 AI-generated clips run on the owner's iPhone 2026-12-19, all pass criteria met (see `docs/VALIDATION.md`)
 - [ ] Validation still open: real iPhone-recorded clips (incl. one over 2 minutes), fps 1.0 vs 2.0, timings and raw JSON from the container
 
-## Milestone 2 — Data enrichment & export (NOT started)
-Interfaces to keep decoupled in M1: `VehicleDataProvider`, `DTCLookup`, `ReportRenderer` → exporter.
-- [ ] NHTSA vPIC VIN decode + Recalls API
-- [ ] Bundled offline OBDex (CC0-1.0) DTC dictionary
-- [ ] Exportable PDF / shareable customer report
+## Milestone 2 (v1.0) — Simple public release for solo mechanics and small bays (NOT started)
+Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentProvider`, `DTCLookup`, `ReportRenderer` -> exporter, `InspectionStore`.
+- [ ] Purpose-built bay camera UI: flashlight toggle, pause/resume, live mic audio meter for noisy bays
+- [ ] Technician Draft Editor: edit AI summaries, override Red/Yellow/Green severity, scrub ±2 s to pick a sharper still frame, manually drag/adjust arrows or add callouts, mute/trim the clip
+- [ ] VIN and license-plate camera scanning (`VisionKit`) -> NHTSA vPIC decode + open NHTSA Recalls
+- [ ] Offline bundled `OBDex` (CC0-1.0) DTC lookup dictionary
+- [ ] Local vehicle inspection history, including previously declined/recommended work
+- [ ] Basic shop profile (shop name, logo, phone) + polished PDF and native share-sheet export
 
-## Milestone 3 — Commercialization (NOT started)
-Interfaces to keep decoupled in M1: `GeminiClient` (config-only key/model swap), `InspectionStore`.
-- [ ] Firebase Auth / Firestore / Storage multi-tenancy ("Shop Account"; Technician vs Manager roles)
-- [ ] Migrate from AI Studio free tier to paid commercial Gemini API tier (data privacy / no training)
+## Milestone 3 (v2.0) — Connected shop team SaaS (NOT started)
+Interfaces to keep decoupled in M1: `GeminiClient` (config-only key/model swap), `RequestAuthorizer`, `InspectionStore`.
+- [ ] Cloud backend with strict multi-tenancy (`Organization -> Location -> Users`) and role-based access control (`Org Admin`, `Location Manager`, `Service Advisor`, `Technician`)
+- [ ] Commercial, privacy-safe Gemini API / Vertex AI migration (zero model training, DPA, optional plate/VIN retention policies)
+- [ ] Service Advisor Review Gate: review the tech draft, refine wording, map findings to canned jobs/estimates before release
+- [ ] Interactive customer web report: branded mobile link via SMS/email, per-item Approve/Decline, digital signature, "Customer Viewed" alerts, declined-job follow-up history
+- [ ] Configurable multi-point inspection templates (including required photos and Green "passed" checklist items)
+- [ ] Bay-resilient background upload queue: text/stills before heavy video, auto-resume on dropped shop Wi-Fi
 
-## Milestone 4 — Bulk Reference Grounding (post-M3, last priority; NOT started, do not design deeply)
-Query bulk automotive reference data with Gemini's built-in File Search (`FileSearchStore` / `file_search` tool) or optional `google_search` grounding:
-- [ ] NHTSA downloadable Manufacturer Communications / TSB flat files (`FLAT_TSBS.zip`)
-- [ ] Custom shop-specific SOPs and checklists
+## Milestone 4 (v3.0) — Enterprise and multi-location scale (NOT started; do not design deeply)
+- [ ] Cross-location template standardization and executive KPI analytics dashboard (ARO, approval rate, tech completion, time-to-approval per location)
+- [ ] Two-way customer SMS and internal tech-to-advisor bay chat
+- [ ] Shop Management System (SMS/DMS) integrations (Tekmetric, Shopmonkey, Mitchell 1 Manager SE, Shop-Ware) + webhooks/public API
+- [ ] Bulk automotive reference grounding using Gemini File Search (`FileSearchStore` / `file_search` tool) for NHTSA Manufacturer Communications/TSB flat files (`FLAT_TSBS.zip`) and corporate shop SOPs/manuals
+- [ ] Enterprise security and billing: audit logs, SSO/SAML, white-label custom domains, B2B multi-seat web billing
 
-**Only M1 implication:** the `MechViewKit` Gemini request configuration/payload model carries an optional `tools` hook (empty by default, encoded only when non-empty) so attaching a `file_search` store ID later is a config addition, not a client refactor. **No File Search or upload-store code in M1.**
+**Only M1 implication of M4:** the `MechViewKit` Gemini request configuration carries an optional `tools` hook (empty by default, encoded only when non-empty) so attaching a `file_search` store ID later is a config addition, not a client refactor. **No File Search or upload-store code in M1.**
