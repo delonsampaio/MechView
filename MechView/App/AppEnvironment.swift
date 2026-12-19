@@ -70,6 +70,22 @@ final class AppEnvironment {
     let keyProblem: String?
     /// Run it over any pipeline or network error text before showing it.
     let redactor: TextRedactor
+    /// VIN decode and recalls (NHTSA). Never sees the Gemini key or transport.
+    let vehicleProvider: any VehicleDataProvider
+
+    /// NHTSA's own session: ephemeral (no on-disk cache of URLs that contain the VIN) and short
+    /// timeouts. The Gemini transport's long timeouts are never reused for these small lookups.
+    static func vehicleSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
+        return configuration
+    }
+
+    static func makeVehicleProvider() -> NHTSAVehicleProvider {
+        NHTSAVehicleProvider(
+            transport: URLSessionTransport(session: URLSession(configuration: vehicleSessionConfiguration())))
+    }
 
     /// `rootDirectory` and `infoDictionary` default to the app's real values; tests pass their own.
     init(
@@ -100,6 +116,7 @@ final class AppEnvironment {
         self.client = client
         self.keyProblem = problem
         self.redactor = TextRedactor(secrets: [apiKey])
+        self.vehicleProvider = Self.makeVehicleProvider()
         self.pipeline = ReportPipeline(
             store: store,
             service: service,
@@ -124,7 +141,8 @@ final class AppEnvironment {
         pipeline: any PipelineControlling,
         configProvider: any RunConfigProviding,
         playgroundConfig: PlaygroundConfigStore,
-        keyProblem: String?
+        keyProblem: String?,
+        vehicleProvider: any VehicleDataProvider = FixtureVehicleProvider()
     ) {
         self.store = store
         self.pipeline = pipeline
@@ -133,6 +151,24 @@ final class AppEnvironment {
         self.client = nil
         self.keyProblem = keyProblem
         self.redactor = TextRedactor()
+        self.vehicleProvider = vehicleProvider
     }
     #endif
 }
+
+#if DEBUG
+/// The fixture environment's vehicle provider: never touches the network. Decoding answers "offline"
+/// and recalls are "not checked" until a fixture supplies canned vehicle data.
+struct FixtureVehicleProvider: VehicleDataProvider {
+    func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo {
+        throw VehicleLookupError.offline
+    }
+
+    func recalls(for vehicle: VehicleInfo, modelOverride: String?) async throws -> RecallLookup {
+        RecallLookup(
+            status: .notChecked(reason: "offline"), queriedMake: vehicle.make,
+            queriedModel: modelOverride ?? vehicle.model, queriedYear: vehicle.modelYear, recalls: [],
+            fetchedAt: Date())
+    }
+}
+#endif
