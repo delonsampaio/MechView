@@ -6,18 +6,23 @@ import Testing
 
 private actor RequestRecorder {
     private(set) var bodies: [Data] = []
+    /// Every `uploadFile` display name and every `file(named:)` name the pipeline sent.
+    private(set) var names: [String] = []
     func record(_ body: Data) { bodies.append(body) }
+    func recordName(_ name: String) { names.append(name) }
 }
 
 private struct RecordingClient: GeminiClient {
     let recorder = RequestRecorder()
 
     func uploadFile(at: URL, mimeType: String, displayName: String) async throws -> GeminiFile {
-        GeminiFile(name: "files/abc", uri: "https://example.test/files/abc", mimeType: "video/mp4", state: .processing)
+        await recorder.recordName("upload:\(displayName)")
+        return GeminiFile(name: "files/abc", uri: "https://example.test/files/abc", mimeType: "video/mp4", state: .processing)
     }
 
     func file(named name: String) async throws -> GeminiFile {
-        GeminiFile(name: name, uri: "https://example.test/files/abc", mimeType: "video/mp4", state: .active)
+        await recorder.recordName("file:\(name)")
+        return GeminiFile(name: name, uri: "https://example.test/files/abc", mimeType: "video/mp4", state: .active)
     }
 
     func generate(model: String, body: Data) async throws -> GeminiResponse {
@@ -128,6 +133,54 @@ private func filesContaining(_ needle: String, under folders: [URL]) -> (offende
         }
     }
 
+    // MARK: Durable JSON shape
+    // `vehicle.json` is DURABLE (schemaVersion 1): runs saved by this build must keep opening in later builds.
+    // These exact strings pin every key name and the enum encoding, so renaming a property or a case breaks a
+    // test instead of silently orphaning saved files. Change them only together with a schemaVersion bump and
+    // a migration. (Sorted keys only make the comparison stable; the app writes with a default JSONEncoder,
+    // whose key names and value encodings are the same. Dates are seconds since 2001-01-01, the default.)
+
+    private func sortedJSON<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    @Test func recallStatusJSONShapeIsPinned() throws {
+        #expect(try sortedJSON(RecallLookup.Status.checked) == #"{"checked":{}}"#)
+        #expect(try sortedJSON(RecallLookup.Status.noMatch) == #"{"noMatch":{}}"#)
+        #expect(try sortedJSON(RecallLookup.Status.notChecked(reason: "offline")) == #"{"notChecked":{"reason":"offline"}}"#)
+        #expect(try sortedJSON(RecallLookup.Status.needsModelPick(candidates: ["F-150", "F150"]))
+            == #"{"needsModelPick":{"candidates":["F-150","F150"]}}"#)
+    }
+
+    @Test func vehicleRecordJSONShapeIsPinned() throws {
+        let lookup = RecallLookup(
+            status: .checked, queriedMake: "HONDA", queriedModel: "ACCORD", queriedYear: "2003",
+            recalls: [sampleRecall()], fetchedAt: t0)
+        let record = VehicleRecord(enteredVIN: sampleVIN, vehicle: sampleVehicle(), recalls: lookup, updatedAt: t0)
+        let expected = #"{"enteredVIN":"1HGCM82633A004352","#
+            + #""recalls":{"fetchedAt":821692800,"queriedMake":"HONDA","queriedModel":"ACCORD","queriedYear":"2003","#
+            + #""recalls":[{"campaignNumber":"23V123000","component":"AIR BAGS","consequence":"Injury risk.","#
+            + #""manufacturer":"Honda","overTheAirUpdate":false,"parkIt":true,"parkOutSide":false,"#
+            + #""remedy":"Dealers will replace the inflator.","reportReceivedDate":699667200,"#
+            + #""reportReceivedDateText":"05\/03\/2023","summary":"Inflator may rupture."}],"#
+            + #""status":{"checked":{}}},"#
+            + #""schemaVersion":1,"updatedAt":821692800,"#
+            + #""vehicle":{"bodyClass":"Sedan\/Saloon","decodedAt":821692800,"driveType":"FWD","engine":"2.4L I4","#
+            + #""errorCodes":["0"],"errorText":"","make":"HONDA","model":"Accord","modelYear":"2003","#
+            + #""plantCountry":"UNITED STATES (USA)","source":"NHTSA vPIC","suggestedVIN":"","trim":"EX","#
+            + #""trusted":true,"vin":"1HGCM82633A004352"}}"#
+        #expect(try sortedJSON(record) == expected)
+
+        // A saved VIN with nothing looked up: the optional parts are left out, not written as null.
+        let bare = VehicleRecord(enteredVIN: "12345", vehicle: nil, recalls: nil, updatedAt: t0)
+        #expect(try sortedJSON(bare) == #"{"enteredVIN":"12345","schemaVersion":1,"updatedAt":821692800}"#)
+
+        // A file written in exactly this shape still decodes.
+        #expect(try JSONDecoder().decode(VehicleRecord.self, from: Data(expected.utf8)) == record)
+    }
+
     @Test func runFileVehiclePathIsVehicleJSON() {
         #expect(RunFile.vehicle.relativePath == "vehicle.json")
     }
@@ -184,6 +237,14 @@ private func filesContaining(_ needle: String, under folders: [URL]) -> (offende
         #expect(bodies.count >= 4)
         for body in bodies {
             #expect(!String(decoding: body, as: UTF8.self).contains(sampleVIN))
+        }
+
+        // Nor the Files API upload display name or any file name it polls (both are sent to Google too).
+        let names = await client.recorder.names
+        #expect(names.contains { $0.hasPrefix("upload:") })
+        #expect(names.contains { $0.hasPrefix("file:") })
+        for name in names {
+            #expect(!name.contains(sampleVIN), "VIN sent to Gemini in \(name)")
         }
 
         // Nothing written under any r<N>/ folder (config, pass1, pass1.call, pass2/*, report, ...) carries it either.
