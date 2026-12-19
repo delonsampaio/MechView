@@ -129,3 +129,48 @@ Report findings ordered by severity (must-fix vs suggestion), citing file and li
 
 Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 600 words.
 ```
+
+---
+
+## Pause B — Prompt 5 `[FOR VS CODE GEMINI]` — review of Tasks 6-11 (requests, Gemini client, storage, workflow, media, pipeline)
+
+Run in Agent Mode. It must not edit any file. Suggested model: Gemini 4 Carbon (this is the riskiest code: concurrency, resume and data-loss logic; Neon is acceptable for a lighter pass).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then review the code built since the last review against the specification @docs/SPEC.md (sections 5.1, 5.2, 6, 7 and 8) and the rules in @CLAUDE.md. Real-run results are in @docs/VALIDATION.md.
+
+Request building and config:
+@MechViewKit/Sources/MechViewKit/Prompts/GeminiRunConfig.swift
+@MechViewKit/Sources/MechViewKit/Prompts/PromptBuilder.swift
+@MechViewKit/Sources/MechViewKit/Prompts/DefaultSystemInstruction.swift
+Gemini client and workflow:
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiRESTClient.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiClient.swift
+@MechViewKit/Sources/MechViewKit/Gemini/HTTPTransport.swift
+@MechViewKit/Sources/MechViewKit/Gemini/GeminiVideoService.swift
+@MechViewKit/Sources/MechViewKit/Gemini/FrameCache.swift
+Storage and pipeline:
+@MechViewKit/Sources/MechViewKit/Storage/FileInspectionStore.swift
+@MechViewKit/Sources/MechViewKit/Models/RunState.swift
+@MechViewKit/Sources/MechViewKit/Pipeline/ReportPipeline.swift
+App media services:
+@MechView/Media/VideoCompressor.swift
+@MechView/Media/FrameExtractor.swift
+@MechView/Media/VideoImporter.swift
+Tests:
+@MechViewKit/Tests/MechViewKitTests/GeminiRESTClientTests.swift
+@MechViewKit/Tests/MechViewKitTests/ReportPipelineTests.swift
+@MechViewKit/Tests/MechViewKitTests/FileInspectionStoreTests.swift
+@MechViewTests/MediaTests.swift
+
+Report findings ordered by severity (must-fix vs suggestion), citing file and line:
+1. Data loss or resume bugs: a way a run can be blocked forever, re-upload the video needlessly, lose or overwrite a revision, save a stale copy of the run state, or mark a cancelled run as failed.
+2. Swift 6 strict-concurrency problems: actor re-entrancy in ReportPipeline, Sendable correctness of captured values, the AsyncStream multicast, the Pass 2 sliding-window limiter, FrameCache.
+3. Gemini REST details that look wrong or fragile: headers and envelopes of the resumable upload, retry and Retry-After handling, timeouts, error mapping (for example HTTP 400 API_KEY_INVALID versus 401/403), how a blocked prompt or empty candidate list is reported, thinking config per model family.
+4. Anything that could leak the API key (logs, errors, call logs, test output, files written to disk).
+5. Video handling: portrait orientation after export, frame extraction at the very end of a clip, behavior with real iPhone HEVC footage, audio kept through the composition fallback, memory use for large files.
+6. Tests that could not actually fail, or important cases they miss.
+7. Deviations from the spec or from CLAUDE.md.
+
+Mark any claim about Apple or Google behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or M2/M3/M4 work. Keep the answer under 700 words.
+```
