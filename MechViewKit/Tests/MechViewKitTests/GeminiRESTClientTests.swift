@@ -274,6 +274,41 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         #expect(await sleeps.delays == [.seconds(1), .seconds(2), .seconds(4)])
     }
 
+    @Test func malformedRetryAfterFallsBackAndHugeValuesAreClamped() async throws {
+        let cases: [(String, Duration)] = [
+            ("abc", .seconds(1)),
+            ("-5", .seconds(1)),
+            ("inf", .seconds(1)),
+            ("infinity", .seconds(1)),
+            ("nan", .seconds(1)),
+            ("1e400", .seconds(1)),
+            ("Wed, 21 Oct 2026 07:28:00 GMT", .seconds(1)),
+            ("", .seconds(1)),
+            ("99999", .seconds(60)),
+            ("1e30", .seconds(60)),
+            ("0", .seconds(0)),
+            ("3", .seconds(3)),
+        ]
+        for (value, expected) in cases {
+            let (client, _, sleeps) = makeClient([
+                .response(429, "{}", ["Retry-After": value]),
+                okReply(),
+            ])
+            _ = try await client.generate(model: "m", body: Data("{}".utf8))
+            #expect(await sleeps.delays == [expected], "Retry-After \(value)")
+        }
+    }
+
+    @Test func requestsCarryLongTimeoutAndTransportConfigMatches() async throws {
+        let (client, transport, _) = makeClient([okReply()])
+        _ = try await client.generate(model: "m", body: Data("{}".utf8))
+        #expect(await transport.recorded[0].request.timeoutInterval == 300)
+
+        let configuration = URLSessionTransport.makeConfiguration()
+        #expect(configuration.timeoutIntervalForRequest == 300)
+        #expect(configuration.timeoutIntervalForResource == 1800)
+    }
+
     @Test func persistent429MapsToQuotaExhausted() async throws {
         let (client, transport, sleeps) = makeClient(Array(repeating: .response(429, "{}", [:]), count: 4))
         await #expect(throws: GeminiError.quotaExhausted) {

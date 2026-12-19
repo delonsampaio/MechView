@@ -7,6 +7,7 @@ public struct GeminiRESTClient: GeminiClient {
 
     private static let apiVersion = "/v1beta"
     private static let maxRetries = 3
+    private static let maxRetryAfterSeconds = 60.0
     /// Header names whose values are masked in `CallLog`.
     private static let secretHeaders: Set<String> = ["x-goog-api-key", "authorization", "proxy-authorization"]
 
@@ -120,7 +121,10 @@ public struct GeminiRESTClient: GeminiClient {
         authorize: Bool,
         uploadFile: URL? = nil
     ) async throws -> (Data, HTTPURLResponse, CallLog) {
-        let request = authorize ? try await authorizer.authorize(original) : original
+        var request = authorize ? try await authorizer.authorize(original) : original
+        // A request's own timeoutInterval (default 60 s) can override the session's, so set it
+        // explicitly: generateContent sends no bytes until the model finishes.
+        request.timeoutInterval = URLSessionTransport.requestTimeout
         let started = ContinuousClock.now
         var attempt = 0
         while true {
@@ -146,9 +150,11 @@ public struct GeminiRESTClient: GeminiClient {
             let retryable = status == 429 || (500..<600).contains(status)
             if retryable && attempt < Self.maxRetries {
                 let fallback = Duration.seconds(1 << attempt)
+                // Seconds only; non-numeric, negative or non-finite values (including HTTP-dates)
+                // fall back to the doubling schedule, and huge values are clamped.
                 let retryAfter = response.value(forHTTPHeaderField: "Retry-After")
                     .flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                    .flatMap { $0 >= 0 ? Duration.seconds($0) : nil }
+                    .flatMap { $0.isFinite && $0 >= 0 ? Duration.seconds(min($0, Self.maxRetryAfterSeconds)) : nil }
                 try await sleep(retryAfter ?? fallback)
                 attempt += 1
                 continue

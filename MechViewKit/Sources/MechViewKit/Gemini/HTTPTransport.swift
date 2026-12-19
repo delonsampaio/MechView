@@ -9,7 +9,22 @@ public protocol HTTPTransport: Sendable {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    /// Timeouts for Gemini calls. `timeoutIntervalForRequest` is the idle time with no
+    /// bytes received, which is what a long `generateContent` (Pass 1 on a 1-3 minute
+    /// video with thinking) hits, since no bytes arrive until the model finishes.
+    /// `timeoutIntervalForResource` caps the whole transfer, including large uploads.
+    /// `URLSession.shared` would give 60 s and 7 days, too short for generate.
+    public static let requestTimeout: TimeInterval = 300
+    public static let resourceTimeout: TimeInterval = 1800
+
+    public static func makeConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        return configuration
+    }
+
+    public init(session: URLSession = URLSession(configuration: URLSessionTransport.makeConfiguration())) {
         self.session = session
     }
 
