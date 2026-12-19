@@ -11,7 +11,7 @@
       "EngineCylinders": "",
       "EngineHP": "",
       "ErrorCode": "6,8,11",
-      "ErrorText": "6 - Incomplete VIN; 8 - No detailed data available currently; 11 - Incorrect Model Year, decoded data may not be accurate!",
+      "ErrorText": "6 - Incomplete VIN; 8 - No detailed data available currently; 11 - Incorrect Model Year - Position 10 does not match valid model year codes (I, O, Q, U, Z, 0). Decoded data may not be accurate.",
       "FuelTypePrimary": "",
       "Make": "SHERMAN + REILLY",
       "Model": "",
