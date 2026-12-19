@@ -2,9 +2,11 @@ import SwiftUI
 
 @main
 struct MechViewApp: App {
+    @State private var environment = AppEnvironment()
+
     var body: some Scene {
         WindowGroup {
-            Text("MechView")
+            RootView(environment: environment)
         }
     }
 }

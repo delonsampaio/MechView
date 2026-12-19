@@ -1,0 +1,83 @@
+import Foundation
+import MechViewKit
+import UIKit
+
+// MARK: - Seams the view models depend on
+
+/// What the view models need from the pipeline. `ReportPipeline` conforms below; tests inject a fake.
+protocol PipelineControlling: Sendable {
+    func start(run: UUID, config: GeminiRunConfig) async
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async
+    /// A new stream per call. It does not replay the current state.
+    func updates() async -> AsyncStream<RunState>
+    func report(for run: UUID) async throws -> InspectionReport
+}
+
+extension ReportPipeline: PipelineControlling {}
+
+/// Which `GeminiRunConfig` a new or retried run uses. The Prompt Playground replaces the default.
+protocol RunConfigProviding: Sendable {
+    func runConfig() -> GeminiRunConfig
+}
+
+struct DefaultRunConfigProvider: RunConfigProviding {
+    func runConfig() -> GeminiRunConfig { GeminiRunConfig() }
+}
+
+/// Wraps `UIApplication.isIdleTimerDisabled` so a test can observe it.
+@MainActor
+protocol IdleTimerControlling {
+    func setDisabled(_ disabled: Bool)
+}
+
+struct SystemIdleTimer: IdleTimerControlling {
+    func setDisabled(_ disabled: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = disabled
+    }
+}
+
+// MARK: - Wiring
+
+/// Builds the store, the Gemini client and the pipeline once. A missing or placeholder API key
+/// does not stop the app from starting: `keyProblem` carries the message the Home screen shows.
+@MainActor
+final class AppEnvironment {
+    let store: FileInspectionStore
+    let pipeline: ReportPipeline
+    let configProvider: any RunConfigProviding
+    /// `nil` when a usable key was found. Never contains the key.
+    let keyProblem: String?
+
+    /// `rootDirectory` and `infoDictionary` default to the app's real values; tests pass their own.
+    init(
+        rootDirectory: URL? = nil,
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        configProvider: any RunConfigProviding = DefaultRunConfigProvider()
+    ) {
+        let root = rootDirectory ?? URL.documentsDirectory.appendingPathComponent("Inspections", isDirectory: true)
+        let store = FileInspectionStore(root: root)
+
+        let apiKey: String
+        var problem: String?
+        do {
+            apiKey = try SecretsLoader.apiKey(from: infoDictionary ?? [:])
+        } catch {
+            apiKey = ""
+            problem = (error as? GeminiError)?.errorDescription ?? "The Gemini API key could not be read."
+        }
+
+        // With an empty key the authorizer refuses every request, so nothing is ever sent unauthorized.
+        let client = GeminiRESTClient(authorizer: APIKeyAuthorizer(apiKey: apiKey), transport: URLSessionTransport())
+        let service = GeminiVideoService(client: client, store: store, now: { Date() })
+
+        self.store = store
+        self.configProvider = configProvider
+        self.keyProblem = problem
+        self.pipeline = ReportPipeline(
+            store: store,
+            service: service,
+            compressor: VideoCompressor(),
+            frameFactory: FrameExtractorFactory(),
+            annotator: AnnotatedImageRenderer())
+    }
+}
