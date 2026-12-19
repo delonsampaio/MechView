@@ -22,4 +22,29 @@ Notes
 - Free-tier vs paid-tier: the key belongs to the owner's credit-backed project (see memory), so the paid-tier terms are expected to apply. Not independently verified from the API.
 - Not yet tested live: real iPhone HEVC footage, audio preserved through the composition fallback, 4K sources, long clips, `fps` 2.0, temperature behaviour on Hydrogen, timestamp drift on real narration, `List models` output.
 
-## Validation matrix (SPEC §12): not started
+## 2026-12-19 — first on-device run (owner's iPhone, 5 AI-generated clips, screenshots only)
+
+Clips: Veo-generated test videos with scripted narration (prompts and answer key in `docs/GEMINI_PROMPTS.md`, Prompt 7), imported through the app on the owner's iPhone. Evidence: 12 report screenshots from the owner. Not captured: stage timings, raw Pass 1/Pass 2 JSON (needs the Xcode "Download Container" step), fps 1.0 vs 2.0 comparison, real iPhone-recorded footage, a clip over 2 minutes.
+
+| Clip | Expected | Result in app | Verdict |
+|---|---|---|---|
+| 1 quiet portrait | Red brake pad FL 2 mm; Green tire 8/32; battery 11.6 V | Red "Front left brake pads, 2 millimeters"; Red "Battery, 11.6 volts"; Green "Front left tire tread, 8/32nds" | Pass. The answer key said Yellow for the battery; SPEC §8 says red below 12.0 V, so Red is correct (the key was wrong). |
+| 2 noisy, mumbled | Red axle-seal leak; Red tire bulge | Red "Rear right axle seal" (oil on brake explained); Red "Front right tire" (sidewall bulge, replace) | Pass. Both spoken findings captured despite noise. |
+| 3 landscape, fast pan, small target | Yellow bushing; Yellow hose leak | Yellow "Front left control arm bushing"; Yellow "Upper radiator hose" (leak at clamp) | Pass. Boxes sit tightly on the cracked bushing and on the clamp. |
+| 4 mixed | DTC P0301; belt cracking; wipers+headlights fine; rear pads 7 mm fine | Yellow "Check engine light / Cylinder 1 misfire" (P0301 in summary and transcript); Yellow "Serpentine belt"; Green "Wipers and headlights"; Green "Rear brake pads, 7 millimeters" | Pass. Wipers and headlights came back as one finding with the box on the headlight only. |
+| 5 low light, "all fine" | No findings or only named greens | 0 Urgent, 0 Monitor, 2 Good: "Tires", "Brakes" (both named in the narration) | Pass. Nothing invented. |
+
+Pass criteria (SPEC §12), judged from the screenshots:
+- All spoken findings captured: yes (13 of 13).
+- No invented findings: yes.
+- Severity matches thresholds: yes (2 mm Red, 7 mm Green, 8/32 Green, 11.6 V Red).
+- Arrows on the right part: 13 of 13 on target by eye (>= 90 % required).
+- Nothing rotated: yes. All frames upright.
+
+Observations (not bugs, for the final review):
+- Boxes around tires/wheels are tall and run off the bottom edge of the frame; the outline's bottom edge is then not visible. Readable, but a "tight box" nudge in the Pass 2 prompt may help.
+- The arrowhead now touches the box outline (outline moved outside the box in Task 15a); it still reads clearly.
+- Customer summaries mention thresholds ("above the 5/32nds threshold"); owner to decide whether that wording suits customers.
+- Xcode console output from the run was iOS system noise (pointer, LaunchServices, XPC, UIKit conversion messages); "Debug session ended with code 9: killed" is the app being stopped. No app errors, no key in the log.
+
+## Validation matrix (SPEC §12): first pass done, details above. Still open: real iPhone-recorded clips, fps 1.0 vs 2.0, timings and raw JSON from the container, a clip over 2 minutes.
