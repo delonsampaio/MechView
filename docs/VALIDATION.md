@@ -79,3 +79,17 @@ Clip: 90.7 s (the owner remembered it as 2+ min) portrait 4K .mov, 174 MB, recor
 Observations (not bugs): cosmetic "little scratch" items come back Yellow/maintenance, so seven Yellow items crowd the report (the system instruction says severity follows the mechanic's words when no threshold applies; a prompt tweak for cosmetic-only items is an owner decision). The honest `found: false` on the glass is the behaviour we want when the narrated defect is not visible.
 
 ## Validation matrix (SPEC §12): first pass done, details above. Still open: real iPhone-recorded clips, fps 1.0 vs 2.0, timings and raw JSON from the container, a clip over 2 minutes.
+
+## 2026-12-19 — M2 slice 1 (vehicle on the report): live NHTSA check of the real provider
+
+Run by the controller with a throwaway executable that links the real `MechViewKit` `NHTSAVehicleProvider` over `URLSessionTransport` (ephemeral session, 15 s timeout). Public sample VINs only; no customer data.
+
+| VIN | VIN check | Decode | Recalls |
+|---|---|---|---|
+| `1HGCM82633A004352` (public sample) | valid | 2003 HONDA Accord EX-V6, 6 cyl 3.0 L 240 hp Gasoline, `ErrorCode` "0" => trusted | `.checked`, 24 recalls for 2003 HONDA ACCORD (catalog name matched exactly), first campaign 19V182000 (air bags), date parsed 2019-03-06 |
+| `5UXWX7C5*BA` + modelyear 2011 (vPIC doc example) | partial (wrong length) | 2011 BMW X3 xDrive35i, `ErrorCode` "6" => untrusted (shown as unverified) | `.checked`, 4 recalls: X3 is missing from the 2011 BMW recall catalog, so the direct lookup with the vPIC name found them |
+| `12345` (garbage) | wrong length | Make "SHERMAN + REILLY", `ErrorCode` "6,8,11", empty year and model => untrusted | `.notChecked("missing year, make or model")`, no recall lookup |
+
+Also confirmed live: the `*` wildcard encoded as `%2A` is accepted by vPIC; a non-matching model on recallsByVehicle returns HTTP 400 with an empty `results` body; the recall-catalog endpoint lists duplicate model names. App-level checks: UI test `vehicle-ready` fixture (screenshot reviewed), 10 UI tests pass, Release build contains no fixture symbols.
+
+Not yet checked: a real VIN from the owner's own vehicle, camera VIN scanning (slice 1b), Dynamic Type at accessibility sizes and VoiceOver on the vehicle sheet.
