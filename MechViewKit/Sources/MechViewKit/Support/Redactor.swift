@@ -12,12 +12,12 @@ public enum Redactor {
         }
     }
 
-    /// Masks the value of any `key=` query item; everything else is left as is.
+    /// Masks the value of any `key=` query item (name matched case-insensitively); everything else is left as is.
     public static func redact(url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let items = components.queryItems,
-              items.contains(where: { $0.name == "key" }) else { return url }
-        components.queryItems = items.map { $0.name == "key" ? URLQueryItem(name: "key", value: mask) : $0 }
+              items.contains(where: { $0.name.lowercased() == "key" }) else { return url }
+        components.queryItems = items.map { $0.name.lowercased() == "key" ? URLQueryItem(name: $0.name, value: mask) : $0 }
         return components.url ?? url
     }
 }

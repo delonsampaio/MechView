@@ -42,6 +42,15 @@ struct SupportTests {
         #expect(!masked.absoluteString.contains("abc"))
     }
 
+    @Test func redactorMasksKeyQueryNameCaseInsensitively() throws {
+        for name in ["Key", "KEY", "kEy"] {
+            let url = try #require(URL(string: "https://example.com/a?\(name)=abc&alt=json"))
+            let masked = Redactor.redact(url: url)
+            #expect(!masked.absoluteString.contains("abc"), "\(name)")
+            #expect(masked.absoluteString.contains("alt=json"))
+        }
+    }
+
     @Test func redactorLeavesKeylessURLsAlone() throws {
         let url = try #require(URL(string: "https://example.com/a?alt=json"))
         #expect(Redactor.redact(url: url) == url)

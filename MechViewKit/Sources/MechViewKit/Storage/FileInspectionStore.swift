@@ -80,7 +80,7 @@ public actor FileInspectionStore: InspectionStore {
 
     public func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int {
         var state = try loadState(run)
-        let next = state.revision + 1
+        let next = max(state.revision, highestRevisionFolder(run)) + 1
         try writeData(Self.encoder.encode(config), to: url(for: .config(next), run: run))
         state.revision = next
         try saveState(state)
@@ -104,8 +104,23 @@ public actor FileInspectionStore: InspectionStore {
         return try Self.decoder.decode(RunState.self, from: data)
     }
 
+    /// Never lowers `revision`: a caller holding a pre-bump copy of the state must
+    /// not be able to roll the revision counter back onto an existing `r<N>/` folder.
     private func saveState(_ state: RunState) throws {
+        var state = state
+        if let stored = try? loadState(state.id), stored.revision > state.revision {
+            state.revision = stored.revision
+        }
         try writeData(Self.encoder.encode(state), to: stateURL(state.id))
+    }
+
+    /// Highest N among existing `r<N>` folders in the run folder (0 if none).
+    private func highestRevisionFolder(_ run: UUID) -> Int {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: runFolder(run).path)) ?? []
+        return names.compactMap { name -> Int? in
+            guard name.hasPrefix("r"), name.count > 1, name.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return Int(name.dropFirst())
+        }.max() ?? 0
     }
 
     private func writeData(_ data: Data, to destination: URL) throws {
@@ -134,17 +149,16 @@ public actor FileInspectionStore: InspectionStore {
         }
     }
 
-    // Dates as epoch seconds (lossless doubles) so ordering never ties at second precision.
+    // Dates use the default `.deferredToDate` (reference-date double): an exact round trip.
+    // `.secondsSince1970` re-bases the double and can lose the last bits of `Date()`.
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        e.dateEncodingStrategy = .secondsSince1970
         return e
     }
 
     private static var decoder: JSONDecoder {
         let d = JSONDecoder()
-        d.dateDecodingStrategy = .secondsSince1970
         return d
     }
 }

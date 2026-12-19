@@ -159,6 +159,50 @@ struct FileInspectionStoreTests {
         }
     }
 
+    @Test func staleStateSaveNeverRollsRevisionBack() async throws {
+        try await withTempDir { dir in
+            let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
+            let stale = try await store.createRun(copying: try makeSource(in: dir), durationSeconds: 60)
+
+            #expect(try await store.beginRevision(for: stale.id, config: GeminiRunConfig()) == 1)
+            let firstConfig = try #require(try await store.read(.config(1), run: stale.id))
+
+            // The caller kept its pre-bump copy (revision 0) and saves it later.
+            var older = stale
+            older.stage = .uploaded
+            try await store.save(older)
+            let reloaded = try await store.state(for: stale.id)
+            #expect(reloaded.revision == 1)
+            #expect(reloaded.stage == .uploaded)
+
+            var other = GeminiRunConfig()
+            other.fps = 2.0
+            #expect(try await store.beginRevision(for: stale.id, config: other) == 2)
+            #expect(try await store.read(.config(1), run: stale.id) == firstConfig)
+            #expect(try await store.state(for: stale.id).revision == 2)
+        }
+    }
+
+    @Test func beginRevisionSkipsFoldersAheadOfState() async throws {
+        try await withTempDir { dir in
+            let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
+            let run = try await store.createRun(copying: try makeSource(in: dir), durationSeconds: 60)
+            #expect(try await store.beginRevision(for: run.id, config: GeminiRunConfig()) == 1)
+
+            // state.revision is 1, but r5/ already exists on disk.
+            let runFolder = store.url(for: .compressed, run: run.id).deletingLastPathComponent()
+            let r5 = runFolder.appendingPathComponent("r5", isDirectory: true)
+            try FileManager.default.createDirectory(at: r5, withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: r5.appendingPathComponent("pass1.json"))
+            // Names that are not revision folders are ignored.
+            try FileManager.default.createDirectory(at: runFolder.appendingPathComponent("rx"), withIntermediateDirectories: true)
+
+            #expect(try await store.beginRevision(for: run.id, config: GeminiRunConfig()) == 6)
+            #expect(try await store.state(for: run.id).revision == 6)
+            #expect(try await store.read(.pass1(5), run: run.id) == Data("keep".utf8))
+        }
+    }
+
     @Test func findingFileNamesAreSafe() async throws {
         try await withTempDir { dir in
             let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))
