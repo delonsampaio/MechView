@@ -104,16 +104,92 @@ private actor GatedPipeline: PipelineControlling {
     }
 }
 
+/// `start` blocks until released and the update stream stays open, so a test can push the
+/// updates a real pipeline would publish while it works.
+private actor LivePipeline: PipelineControlling {
+    private var live: [AsyncStream<RunState>.Continuation] = []
+    private var startCalled = false
+    private var callWaiters: [CheckedContinuation<Void, Never>] = []
+    private var release: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func start(run: UUID, config: GeminiRunConfig) async {
+        startCalled = true
+        for waiter in callWaiters { waiter.resume() }
+        callWaiters = []
+        if released { return }
+        await withCheckedContinuation { release = $0 }
+    }
+
+    func waitUntilStartCalled() async {
+        if startCalled { return }
+        await withCheckedContinuation { callWaiters.append($0) }
+    }
+
+    func releaseStart() {
+        released = true
+        release?.resume()
+        release = nil
+    }
+
+    func send(_ state: RunState) {
+        for continuation in live { continuation.yield(state) }
+    }
+
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {}
+    func updates() async -> AsyncStream<RunState> {
+        let (stream, continuation) = AsyncStream.makeStream(of: RunState.self, bufferingPolicy: .unbounded)
+        live.append(continuation)
+        return stream
+    }
+    func report(for run: UUID) async throws -> InspectionReport {
+        throw ReportPipelineError.reportNotFound(run)
+    }
+}
+
+/// Holds the first caller until opened; later callers pass at once.
+private actor FirstCallGate {
+    private var calls = 0
+    private var reached: [CheckedContinuation<Void, Never>] = []
+    private var parked: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+
+    func pass() async {
+        calls += 1
+        guard calls == 1 else { return }
+        for waiter in reached { waiter.resume() }
+        reached = []
+        if isOpen { return }
+        await withCheckedContinuation { parked = $0 }
+    }
+
+    func waitUntilReached() async {
+        if calls > 0 { return }
+        await withCheckedContinuation { reached.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        parked?.resume()
+        parked = nil
+    }
+}
+
 /// A store whose `state(for:)` first runs a hook, then answers from the real store.
-private struct HookedStore: InspectionStore {
+struct HookedStore: InspectionStore {
     let base: FileInspectionStore
-    let beforeStateRead: @Sendable () async -> Void
+    var beforeStateRead: @Sendable () async -> Void = {}
+    /// Like `beforeStateRead`, told which run is being read.
+    var beforeStateReadOf: @Sendable (UUID) async -> Void = { _ in }
+    /// Runs after the real list was read and before it is returned: the result is already stale.
+    var afterListRuns: @Sendable () async -> Void = {}
 
     func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
         try await base.createRun(copying: source, durationSeconds: durationSeconds)
     }
     func state(for run: UUID) async throws -> RunState {
         await beforeStateRead()
+        await beforeStateReadOf(run)
         return try await base.state(for: run)
     }
     func save(_ state: RunState) async throws { try await base.save(state) }
@@ -123,7 +199,11 @@ private struct HookedStore: InspectionStore {
     func write(_ data: Data, _ file: RunFile, run: UUID) async throws { try await base.write(data, file, run: run) }
     func read(_ file: RunFile, run: UUID) async throws -> Data? { try await base.read(file, run: run) }
     nonisolated func url(for file: RunFile, run: UUID) -> URL { base.url(for: file, run: run) }
-    func listRuns() async throws -> [RunState] { try await base.listRuns() }
+    func listRuns() async throws -> [RunState] {
+        let runs = try await base.listRuns()
+        await afterListRuns()
+        return runs
+    }
     func removeDerivedFiles(revision: Int, run: UUID) async throws {
         try await base.removeDerivedFiles(revision: revision, run: run)
     }
@@ -215,6 +295,12 @@ private func runModel(
 ) -> RunViewModel {
     RunViewModel(
         runID: run, store: rig.store, pipeline: pipeline, configProvider: FixedConfig(), idleTimer: idle)
+}
+
+/// Lets the main actor run until `condition` holds (at most about two seconds).
+@MainActor
+private func waitUntil(_ condition: @MainActor () -> Bool) async {
+    for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
 private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
@@ -448,7 +534,7 @@ struct ViewModelTests {
         let pipeline = FakePipeline(keepsStreamsOpen: true)
         // Reading the store (which still says `.uploading`) is when the pipeline moves on. The
         // update is only delivered if the view model subscribed before it read.
-        let store = HookedStore(base: rig.store) { await pipeline.sendAndFinish(newer) }
+        let store = HookedStore(base: rig.store, beforeStateRead: { await pipeline.sendAndFinish(newer) })
         let model = RunViewModel(
             runID: state.id, store: store, pipeline: pipeline, configProvider: FixedConfig(),
             idleTimer: FakeIdleTimer())
@@ -541,6 +627,174 @@ struct ViewModelTests {
         #expect(retrying.headerState == .failed, "back to the stored state once the retry call returns")
     }
 
+    // MARK: Retry
+
+    /// While a retry runs the screen must look like work in progress: awake, no red step, and the
+    /// run's own stage text as soon as the pipeline moves it off `.failed`.
+    @Test func retryKeepsScreenAwakeAndShowsProgressUntilTheStageMovesOn() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let failed = try await rig.makeRun {
+            $0.stage = .failed; $0.failedStage = .uploading; $0.failureMessage = "Network lost."
+        }
+        let pipeline = LivePipeline()
+        let idle = FakeIdleTimer()
+        let model = runModel(rig, run: failed.id, pipeline: pipeline, idle: idle)
+        model.screenAppeared()
+        let observing = Task { await model.observe() }
+        await waitUntil { model.state != nil }
+        #expect(model.headerState == .failed)
+        #expect(!idle.current, "a failed run lets the screen sleep")
+        #expect(model.steps.map(\.status) == [.done, .failed, .pending, .pending, .pending])
+
+        let retrying = Task { await model.retry() }
+        await pipeline.waitUntilStartCalled()
+        #expect(idle.current, "the retried upload keeps the screen awake")
+        #expect(model.isActive)
+        #expect(model.statusText == "Retrying\u{2026}")
+        #expect(model.steps.map(\.status) == [.done, .current, .pending, .pending, .pending], "no red step while retrying")
+        #expect(model.failureMessage == nil)
+
+        // The pipeline resets the run (as the real one does) and the retry text goes away at once.
+        var resumed = failed
+        resumed.stage = .compressed
+        resumed.failedStage = nil
+        resumed.failureMessage = nil
+        await pipeline.send(resumed)
+        await waitUntil { model.stage == .compressed }
+        #expect(model.isRetrying, "start has not returned yet")
+        #expect(model.statusText == "Uploading\u{2026}")
+        #expect(model.headerState == .working)
+        #expect(model.steps.map(\.status) == [.done, .current, .pending, .pending, .pending])
+
+        await pipeline.releaseStart()
+        await retrying.value
+        #expect(idle.current, "still active once the retry call has returned")
+        observing.cancel()
+    }
+
+    @Test func retryThatFailsAgainLetsTheScreenSleepAndShowsTheFailure() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let failed = try await rig.makeRun {
+            $0.stage = .failed; $0.failedStage = .uploading; $0.failureMessage = "Network lost."
+        }
+        let pipeline = LivePipeline()
+        let idle = FakeIdleTimer()
+        let model = runModel(rig, run: failed.id, pipeline: pipeline, idle: idle)
+        model.screenAppeared()
+        let observing = Task { await model.observe() }
+        await waitUntil { model.state != nil }
+
+        let retrying = Task { await model.retry() }
+        await pipeline.waitUntilStartCalled()
+        await pipeline.releaseStart()
+        await retrying.value
+
+        #expect(model.headerState == .failed)
+        #expect(model.failureMessage == "Network lost.")
+        #expect(!idle.current)
+        #expect(model.steps.map(\.status) == [.done, .failed, .pending, .pending, .pending])
+        observing.cancel()
+    }
+
+    // MARK: Revisions
+
+    /// r1 rendered; a Playground rerun created r2, which failed before Pass 2: there is no r2 report.
+    @Test func failedRerunWithOnlyAnOlderReportIsFailedNotPartial() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun {
+            $0.stage = .failed; $0.failedStage = .uploading; $0.failureMessage = "Upload failed."
+            $0.revision = 2; $0.findingCount = 1; $0.worstSeverity = .red
+        }
+        try await rig.writeReport(
+            report(state.id, [ReportFinding(finding: finding("f1", .red), hasArrow: true)]), revision: 1, run: state.id)
+        let home = homeModel(rig)
+        await home.refresh()
+        let row = try #require(home.rows.first)
+        #expect(row.status == .failed)
+        #expect(row.route == .processing(state.id))
+
+        let model = runModel(rig, run: state.id)
+        await model.observe()
+        #expect(model.canRetry)
+        #expect(!model.isPartial, "the old report is not this revision's")
+        #expect(!model.canOpenReport)
+        #expect(model.failureMessage == "Upload failed.")
+    }
+
+    @Test func failedRerunInPass2WithItsOwnReportIsPartial() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun {
+            $0.stage = .failed; $0.failedStage = .pass2Done; $0.failureMessage = "1 of 2 could not be located."
+            $0.revision = 2; $0.findingCount = 2
+        }
+        let entries = [ReportFinding(finding: finding("f1", .red), hasArrow: false)]
+        try await rig.writeReport(report(state.id, entries), revision: 1, run: state.id)
+        try await rig.writeReport(report(state.id, entries), revision: 2, run: state.id)
+        let home = homeModel(rig)
+        await home.refresh()
+        #expect(home.rows.first?.status == .partial)
+
+        let model = runModel(rig, run: state.id)
+        await model.observe()
+        #expect(model.isPartial)
+        #expect(model.canOpenReport)
+    }
+
+    @Test func rerunInProgressShowsProcessingNotReady() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .pass1Done; $0.revision = 2; $0.findingCount = 3 }
+        try await rig.writeReport(report(state.id, []), revision: 1, run: state.id)
+        let home = homeModel(rig)
+        await home.refresh()
+        let row = try #require(home.rows.first)
+        #expect(row.status == .processing)
+        #expect(row.route == .processing(state.id))
+    }
+
+    // MARK: Races
+
+    /// The store is written before an update is published, so an update buffered during the initial
+    /// read can be older than the state that was read. It must not win.
+    @Test func bufferedOlderUpdateDoesNotRegressTheLoadedState() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let rendered = try await rig.makeRun { $0.stage = .rendered; $0.revision = 1 }
+        var older = rendered
+        older.stage = .uploaded
+        let model = runModel(rig, run: rendered.id, pipeline: FakePipeline(batches: [[older]]))
+
+        await model.observe()
+
+        #expect(model.stage == .rendered)
+        #expect(model.isFinished)
+    }
+
+    @Test func overlappingRefreshesNeverApplyAnOlderResultOverANewerOne() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        try await rig.makeRun()
+        let gate = FirstCallGate()
+        let store = HookedStore(base: rig.store, afterListRuns: { await gate.pass() })
+        let model = HomeViewModel(
+            store: store, pipeline: FakePipeline(), configProvider: FixedConfig(), keyProblem: nil,
+            durationLoader: { _ in 30 }, freeBytes: { 10_000_000_000 })
+
+        let first = Task { await model.refresh() }  // reads one run, then waits
+        await gate.waitUntilReached()
+        try await rig.makeRun()
+        await model.refresh()  // reads two runs and finishes first
+        #expect(model.rows.count == 2)
+
+        await gate.open()
+        await first.value
+        #expect(model.rows.count == 2, "the older refresh (one run) must not overwrite the newer one")
+    }
+
     // MARK: Auto-resume
 
     @Test func openingAnOrphanedActiveRunResumesItExactlyOnce() async throws {
@@ -596,7 +850,7 @@ struct ViewModelTests {
         let done = try await rig.makeRun {
             $0.stage = .rendered; $0.revision = 1; $0.findingCount = 4; $0.worstSeverity = .red
         }
-        // A finished run whose rerun just dropped its stage must still look finished.
+        // A finished run whose rerun just dropped its stage is in progress again.
         let rerunning = try await rig.makeRun {
             $0.stage = .uploaded; $0.revision = 2; $0.findingCount = 2; $0.worstSeverity = .yellow
         }
@@ -616,7 +870,8 @@ struct ViewModelTests {
         #expect(try row(done.id).findingCount == 4)
         #expect(try row(done.id).worstSeverity == .red)
         #expect(try row(done.id).status == .ready)
-        #expect(try row(rerunning.id).status == .ready, "has a report, so it is viewable, not in progress")
+        #expect(try row(rerunning.id).status == .processing, "a rerun in progress is not ready: its report is the old revision's")
+        #expect(try row(rerunning.id).route == .processing(rerunning.id))
         #expect(try row(rerunning.id).findingCount == 2)
         #expect(try row(rerunning.id).worstSeverity == .yellow)
         #expect(try row(inProgress.id).status == .processing)

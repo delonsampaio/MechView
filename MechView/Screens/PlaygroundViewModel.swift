@@ -130,6 +130,7 @@ final class PlaygroundViewModel {
     private(set) var lastRawResponse: String?
     private(set) var lastCall: PlaygroundCall?
 
+    @ObservationIgnored private var lastResultGeneration = 0
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let client: (any GeminiClient)?
@@ -333,26 +334,33 @@ final class PlaygroundViewModel {
         return title
     }
 
+    /// Shows the selected run's newest Pass 1 result. Every `await` here can overlap another
+    /// selection, so a result is applied only if this call is still the latest and the run is still
+    /// the selected one; otherwise it is dropped.
     private func loadLastResult() async {
+        lastResultGeneration += 1
+        let generation = lastResultGeneration
         lastRevision = nil
         lastFindings = nil
         lastDroppedCount = 0
         lastRawResponse = nil
         lastCall = nil
-        guard let run = selectedRunID,
-              let state = try? await store.state(for: run),
-              let revision = await latestPass1Revision(of: state) else { return }
-        lastRevision = revision
+        func isCurrent(_ run: UUID) -> Bool { generation == lastResultGeneration && selectedRunID == run }
 
-        if let data = try? await store.read(.pass1(revision), run: run) {
-            if let file = try? JSONDecoder().decode(Pass1FileContents.self, from: data) {
-                lastFindings = file.findings
-                lastDroppedCount = file.dropped?.count ?? 0
-                lastRawResponse = file.rawResponse.map { Redactor.redact(text: $0) }
-            }
+        guard let run = selectedRunID,
+              let state = try? await store.state(for: run), isCurrent(run),
+              let revision = await latestPass1Revision(of: state), isCurrent(run) else { return }
+        let pass1Data = try? await store.read(.pass1(revision), run: run)
+        let callData = try? await store.read(.pass1Call(revision), run: run)
+        guard isCurrent(run) else { return }
+
+        lastRevision = revision
+        if let pass1Data, let file = try? JSONDecoder().decode(Pass1FileContents.self, from: pass1Data) {
+            lastFindings = file.findings
+            lastDroppedCount = file.dropped?.count ?? 0
+            lastRawResponse = file.rawResponse.map { Redactor.redact(text: $0) }
         }
-        if let data = try? await store.read(.pass1Call(revision), run: run),
-           let log = try? JSONDecoder().decode(CallLog.self, from: data) {
+        if let callData, let log = try? JSONDecoder().decode(CallLog.self, from: callData) {
             lastCall = Self.display(log)
         }
     }

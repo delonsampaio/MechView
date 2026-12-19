@@ -552,6 +552,37 @@ extension PlaygroundTests {
         await model.rerunTask?.value
         #expect(model.rerunError == "Gemini rejected the request.")
     }
+
+    // MARK: Races
+
+    /// Selecting run B while run A is still loading must leave B's result on screen.
+    @Test func slowResultOfAnEarlierSelectionIsDropped() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let runA = try await rig.seedRun()
+        let runB = try await rig.seedRun()
+        for (run, component) in [(runA, "Alpha"), (runB, "Bravo")] {
+            let revision = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+            var item = finding()
+            item.component = component
+            let file = try JSONEncoder().encode(Pass1Fixture(rawResponse: "{}", findings: [item]))
+            try await rig.store.write(file, .pass1(revision), run: run.id)
+        }
+
+        let slow = ParkedRead(run: runA.id)
+        let store = HookedStore(base: rig.store, beforeStateReadOf: { await slow.pass(run: $0) })
+        let model = PlaygroundViewModel(store: store, pipeline: rig.pipeline, client: nil, configStore: rig.configStore)
+
+        let slowSelect = Task { await model.select(run: runA.id) }
+        await slow.waitUntilParked()
+        await model.select(run: runB.id)
+        #expect(model.lastFindings?.first?.component == "Bravo")
+
+        await slow.release()
+        await slowSelect.value
+        #expect(model.selectedRunID == runB.id)
+        #expect(model.lastFindings?.first?.component == "Bravo", "A's late result must not replace B's")
+    }
 }
 
 /// The shape of `r<N>/pass1.json` (the package's own type is internal).
@@ -559,4 +590,34 @@ private struct Pass1Fixture: Encodable {
     var rawResponse: String
     var findings: [Finding]
     var dropped: [DroppedFinding] = []
+}
+
+/// Parks the first read of one run until released.
+private actor ParkedRead {
+    let run: UUID
+    private var parked: CheckedContinuation<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isParked = false
+    private var isReleased = false
+
+    init(run: UUID) { self.run = run }
+
+    func pass(run id: UUID) async {
+        guard id == run, !isReleased, !isParked else { return }
+        isParked = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+        await withCheckedContinuation { parked = $0 }
+    }
+
+    func waitUntilParked() async {
+        if isParked { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        isReleased = true
+        parked?.resume()
+        parked = nil
+    }
 }

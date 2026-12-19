@@ -14,7 +14,8 @@ enum Route: Hashable {
 
 extension InspectionStore {
     /// The newest revision (from the run's current one down to 1) that has a `report.json`.
-    /// Mirrors `ReportPipeline.report(for:)`, which falls back the same way.
+    /// Mirrors `ReportPipeline.report(for:)`, which falls back the same way. Used to load a report's
+    /// images; whether a run HAS a report to show is `hasCurrentReport(for:)`.
     func latestReportRevision(for state: RunState) async -> Int? {
         var revision = state.revision
         while revision >= 1 {
@@ -22,6 +23,15 @@ extension InspectionStore {
             revision -= 1
         }
         return nil
+    }
+
+    /// The run's CURRENT revision has a `report.json`. An older revision's report does not count:
+    /// a Playground rerun that fails before it renders must not look viewable (or partial) because
+    /// of the revision before it.
+    func hasCurrentReport(for state: RunState) async -> Bool {
+        guard state.revision >= 1,
+              let data = try? await read(.report(state.revision), run: state.id) else { return false }
+        return !data.isEmpty
     }
 }
 
@@ -36,18 +46,22 @@ enum RunRowStatus: Equatable {
 
 struct HomeRow: Identifiable, Equatable {
     let state: RunState
-    /// A report file exists for the run, so it can be viewed whatever its stage says
-    /// (a rerun drops the stage back while the old report is still there).
+    /// The CURRENT revision has a report file (only looked up for failed runs: it tells a partial
+    /// run, whose Pass 2 failed after the report was written, from one that failed earlier).
     let hasReport: Bool
 
     var id: UUID { state.id }
     var findingCount: Int? { state.findingCount }
     var worstSeverity: Severity? { state.worstSeverity }
 
+    /// A rerun in progress (its stage dropped back, its report not written yet) is `.processing`,
+    /// even though the revision before it has a report.
     var status: RunRowStatus {
-        if state.stage == .rendered { return .ready }
-        if hasReport { return state.stage == .failed ? .partial : .ready }
-        return state.stage == .failed ? .failed : .processing
+        switch state.stage {
+        case .rendered: .ready
+        case .failed: hasReport ? .partial : .failed
+        default: .processing
+        }
     }
 
     /// Ready runs open the report; everything else opens the Processing screen.
@@ -80,6 +94,7 @@ final class HomeViewModel {
         let durationSeconds: Double
     }
     private var pending: PendingImport?
+    @ObservationIgnored private var refreshGeneration = 0
 
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
@@ -105,16 +120,22 @@ final class HomeViewModel {
 
     // MARK: List
 
+    /// Overlapping refreshes (a pipeline update during an import, say) finish in any order; only the
+    /// newest one may write `rows`.
     func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
         do {
             let states = try await store.listRuns()
             var loaded: [HomeRow] = []
             for state in states {
-                let hasReport = await store.latestReportRevision(for: state) != nil
+                let hasReport = state.stage == .failed ? await store.hasCurrentReport(for: state) : false
                 loaded.append(HomeRow(state: state, hasReport: hasReport))
             }
+            guard generation == refreshGeneration else { return }
             rows = loaded
         } catch {
+            guard generation == refreshGeneration else { return }
             errorMessage = "Couldn't load your inspections."
         }
     }
@@ -238,6 +259,8 @@ final class RunViewModel {
     private(set) var isRetrying = false
     private var hasReport = false
     private var isScreenVisible = false
+    /// Until the first update that is not older than the stored state (see `observe()`).
+    @ObservationIgnored private var isCatchingUp = true
 
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
@@ -264,9 +287,13 @@ final class RunViewModel {
 
     enum HeaderState: Equatable { case working, failed, done }
 
+    /// A retry has been asked for and the pipeline has not yet moved the run off `.failed`.
+    /// From the first non-failed update on, the run's own stage speaks again.
+    private var isShowingRetry: Bool { isRetrying && stage == .failed }
+
     /// What the header shows. A retry under way is `.working`, never the old failure.
     var headerState: HeaderState {
-        if isRetrying { return .working }
+        if isShowingRetry { return .working }
         switch stage {
         case .failed: return .failed
         case .rendered: return .done
@@ -276,14 +303,16 @@ final class RunViewModel {
 
     var stage: RunStage? { state?.stage }
     var isFinished: Bool { stage == .rendered }
-    /// Work is in progress: not done and not failed.
+    /// Work is in progress: not done and not failed. A retry under way counts as work, so the
+    /// screen stays awake for the whole retried upload.
     var isActive: Bool {
         guard let stage else { return false }
-        return stage != .rendered && stage != .failed
+        if stage == .rendered { return false }
+        return stage != .failed || isRetrying
     }
 
     var statusText: String {
-        if isRetrying { return "Retrying\u{2026}" }
+        if isShowingRetry { return "Retrying\u{2026}" }
         guard let stage else { return "Saving video\u{2026}" }
         return Self.statusText(for: stage)
     }
@@ -321,7 +350,9 @@ final class RunViewModel {
         return titles.enumerated().map { index, title in
             let status: ProgressStep.Status
             if let failedIndex {
-                status = index < failedIndex ? .done : (index == failedIndex ? .failed : .pending)
+                // While a retry runs, the step that failed is the one being redone.
+                let atFailure: ProgressStep.Status = isRetrying ? .current : .failed
+                status = index < failedIndex ? .done : (index == failedIndex ? atFailure : .pending)
             } else {
                 status = index < current ? .done : (index == current ? .current : .pending)
             }
@@ -359,7 +390,16 @@ final class RunViewModel {
         let stream = await pipeline.updates()
         await loadStoredState()
         resumeIfNothingIsDriving()
+        // The store is written before an update is published, so an update buffered while the stored
+        // state was being read can be OLDER than what was read. Applying it would move the screen
+        // back (and, if it was the last one, leave it there). Skip those; once an update is not
+        // behind, the rest arrive in publish order and are all applied.
+        isCatchingUp = true
         for await update in stream where update.id == runID {
+            if isCatchingUp {
+                if let state, update.isBehind(state) { continue }
+                isCatchingUp = false
+            }
             await apply(update)
         }
     }
@@ -378,7 +418,12 @@ final class RunViewModel {
     func retry() async {
         guard canRetry else { return }
         isRetrying = true
-        defer { isRetrying = false }
+        isCatchingUp = false  // a retry legitimately moves the run back from `.failed`
+        updateIdleTimer()
+        defer {
+            isRetrying = false
+            updateIdleTimer()
+        }
         await pipeline.start(run: runID, config: configProvider.runConfig())
     }
 
@@ -395,7 +440,7 @@ final class RunViewModel {
 
     private func apply(_ newState: RunState) async {
         state = newState
-        hasReport = newState.stage == .failed ? await store.latestReportRevision(for: newState) != nil : false
+        hasReport = newState.stage == .failed ? await store.hasCurrentReport(for: newState) : false
         updateIdleTimer()
     }
 
@@ -411,6 +456,37 @@ final class RunViewModel {
 
     private func updateIdleTimer() {
         idleTimer.setDisabled(isScreenVisible && isActive)
+    }
+}
+
+// MARK: - Ordering of states
+
+extension RunState {
+    /// Orders states of one run by how far it has got: revision first, then stage. A failed state
+    /// sits just above the stage it failed on; one with no known stage counts as the newest.
+    fileprivate var progressKey: (revision: Int, order: Int) {
+        func rank(_ stage: RunStage) -> Int {
+            switch stage {
+            case .saved: 0
+            case .compressed: 1
+            case .uploading: 2
+            case .uploaded: 3
+            case .pass1Done: 4
+            case .pass2Done: 5
+            case .rendered: 6
+            case .failed: Int.max / 4
+            }
+        }
+        if stage == .failed {
+            return (revision, failedStage.map { rank($0) * 2 + 1 } ?? Int.max)
+        }
+        return (revision, rank(stage) * 2)
+    }
+
+    /// `self` is strictly older than `other`.
+    fileprivate func isBehind(_ other: RunState) -> Bool {
+        let a = progressKey, b = other.progressKey
+        return a.revision != b.revision ? a.revision < b.revision : a.order < b.order
     }
 }
 
