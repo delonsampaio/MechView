@@ -320,6 +320,55 @@ struct FileInspectionStoreTests {
         }
     }
 
+    @Test func listRunsSweepsOnlyOldOrphanTempFiles() async throws {
+        try await withTempDir { dir in
+            let root = dir.appendingPathComponent("Inspections")
+            let store = FileInspectionStore(root: root)
+            let run = try await store.createRun(copying: try makeSource(in: dir), durationSeconds: 5)
+            let revision = try await store.beginRevision(for: run.id, config: GeminiRunConfig())
+            try await store.write(Data("c".utf8), .compressed, run: run.id)
+            try await store.write(Data("{}".utf8), .pass1(revision), run: run.id)
+            try await store.write(Data("{}".utf8), .report(revision), run: run.id)
+
+            let folder = root.appendingPathComponent(run.id.uuidString)
+            let revisionFolder = folder.appendingPathComponent("r\(revision)")
+            let twoDaysAgo = Date().addingTimeInterval(-2 * 24 * 60 * 60)
+            func plant(_ name: String, in parent: URL, old: Bool) throws -> URL {
+                let url = parent.appendingPathComponent(name)
+                try Data("junk".utf8).write(to: url)
+                if old { try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: url.path) }
+                return url
+            }
+            let uuid = UUID().uuidString
+            let oldTemp = try plant(".state.json.\(uuid).tmp", in: folder, old: true)
+            let oldNestedTemp = try plant(".pass1.json.\(UUID().uuidString).tmp", in: revisionFolder, old: true)
+            let freshTemp = try plant(".state.json.\(UUID().uuidString).tmp", in: folder, old: false)
+            // Decoys that look similar but are not the store's temp files, even though they are old.
+            let decoys = [
+                try plant("notes.tmp", in: folder, old: true),
+                try plant(".hidden.tmp", in: folder, old: true),
+                try plant("state.json.\(uuid).tmp", in: folder, old: true),
+                try plant(".state.json.not-a-uuid.tmp", in: folder, old: true),
+                try plant(".state.json.\(uuid)", in: folder, old: true),
+            ]
+            // Real files, aged past the cutoff, must survive too.
+            let realFiles = ["state.json", "compressed.mp4", "original.mp4", "r\(revision)/pass1.json", "r\(revision)/report.json"]
+            for name in realFiles {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: twoDaysAgo], ofItemAtPath: folder.appendingPathComponent(name).path)
+            }
+
+            #expect(try await store.listRuns().map(\.id) == [run.id])
+
+            let fm = FileManager.default
+            #expect(!fm.fileExists(atPath: oldTemp.path))
+            #expect(!fm.fileExists(atPath: oldNestedTemp.path))
+            #expect(fm.fileExists(atPath: freshTemp.path))
+            for decoy in decoys { #expect(fm.fileExists(atPath: decoy.path), "\(decoy.lastPathComponent)") }
+            for name in realFiles { #expect(fm.fileExists(atPath: folder.appendingPathComponent(name).path), "\(name)") }
+        }
+    }
+
     @Test func stateForUnknownRunThrows() async throws {
         try await withTempDir { dir in
             let store = FileInspectionStore(root: dir.appendingPathComponent("Inspections"))

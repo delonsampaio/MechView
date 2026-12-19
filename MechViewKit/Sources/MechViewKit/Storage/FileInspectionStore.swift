@@ -93,8 +93,9 @@ public actor FileInspectionStore: InspectionStore {
         }
         var runs: [RunState] = []
         for entry in entries {
-            guard let id = UUID(uuidString: entry.lastPathComponent),
-                  let state = try? loadState(id) else { continue }
+            guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
+            sweepOrphanTempFiles(in: entry)
+            guard let state = try? loadState(id) else { continue }
             runs.append(state)
         }
         return runs.sorted { $0.createdAt > $1.createdAt }
@@ -134,6 +135,33 @@ public actor FileInspectionStore: InspectionStore {
             state.revision = stored.revision
         }
         try writeData(Self.encoder.encode(state), to: stateURL(state.id))
+    }
+
+    /// How long a temp file may sit before it counts as left over by an interrupted write.
+    private static let orphanAge: TimeInterval = 24 * 60 * 60
+
+    /// `.<destination name>.<UUID>.tmp`, the name `atomicWrite` gives its temp files.
+    private static let tempFileName = try! NSRegularExpression(
+        pattern: #"^\..+\.[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.tmp$"#)
+
+    static func isTempFileName(_ name: String) -> Bool {
+        tempFileName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+    }
+
+    /// Deletes temp files an interrupted atomic write left in a run folder (any depth) once they are
+    /// more than a day old. Only regular files whose names match the store's own temp pattern are
+    /// touched: the original, `compressed.mp4`, `state.json` and the report files never match it.
+    private func sweepOrphanTempFiles(in runFolder: URL, now: Date = Date()) {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+        guard let walker = FileManager.default.enumerator(at: runFolder, includingPropertiesForKeys: keys) else { return }
+        var stale: [URL] = []
+        for case let url as URL in walker where Self.isTempFileName(url.lastPathComponent) {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  now.timeIntervalSince(modified) > Self.orphanAge else { continue }
+            stale.append(url)
+        }
+        for url in stale { try? FileManager.default.removeItem(at: url) }
     }
 
     /// Highest N among existing `r<N>` folders in the run folder (0 if none).
