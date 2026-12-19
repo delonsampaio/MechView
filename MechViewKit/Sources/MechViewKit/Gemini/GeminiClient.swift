@@ -9,12 +9,15 @@ public struct GeminiFile: Sendable, Equatable {
     public var uri: String
     public var mimeType: String?
     public var state: State
+    /// The server's own explanation when the file is `failed`, if it gave one.
+    public var failureMessage: String?
 
-    public init(name: String, uri: String, mimeType: String? = nil, state: State) {
+    public init(name: String, uri: String, mimeType: String? = nil, state: State, failureMessage: String? = nil) {
         self.name = name
         self.uri = uri
         self.mimeType = mimeType
         self.state = state
+        self.failureMessage = failureMessage
     }
 }
 
@@ -90,6 +93,14 @@ public protocol GeminiClient: Sendable {
 }
 
 extension GeminiClient {
+    /// The file name plus the server's short message when it sent one: masked, collapsed to one
+    /// line and cut at 200 characters.
+    static func failureDetail(of file: GeminiFile) -> String {
+        let raw = (file.failureMessage ?? "").split(whereSeparator: \.isNewline).joined(separator: " ")
+        let message = String(Redactor.redact(text: raw).trimmingCharacters(in: .whitespaces).prefix(200))
+        return message.isEmpty ? file.name : "\(file.name): \(message)"
+    }
+
     /// Polls `file(named:)` until the file is active. Throws `.fileFailed` on failure and
     /// `.timedOut` once `timeout` worth of polling has passed. Elapsed time is counted in
     /// `pollEvery` steps, so an injected `sleep` makes this deterministic in tests.
@@ -104,7 +115,7 @@ extension GeminiClient {
         while true {
             switch current.state {
             case .active: return current
-            case .failed: throw GeminiError.fileFailed(current.name)
+            case .failed: throw GeminiError.fileFailed(Self.failureDetail(of: current))
             case .processing: break
             }
             guard elapsed < timeout else { throw GeminiError.timedOut }

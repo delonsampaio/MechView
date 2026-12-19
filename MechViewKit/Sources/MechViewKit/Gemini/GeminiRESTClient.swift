@@ -177,7 +177,7 @@ public struct GeminiRESTClient: GeminiClient {
             case 400 where Self.isInvalidKey(data): throw GeminiError.unauthorized
             // A 403 about a file (gone, or owned by another key) is kept with its message so the
             // pipeline can drop the stale upload record; any other 403 is a key problem.
-            case 403 where body.localizedCaseInsensitiveContains("file"): throw GeminiError.http(status, body)
+            case 403 where Self.isFileError(data, body: body): throw GeminiError.http(status, body)
             case 401, 403: throw GeminiError.unauthorized
             case 429: throw GeminiError.quotaExhausted
             default: throw GeminiError.http(status, body)
@@ -207,6 +207,22 @@ public struct GeminiRESTClient: GeminiClient {
         String(Redactor.redact(text: String(decoding: data, as: UTF8.self)).prefix(500))
     }
 
+    /// True when a 403 body is about a file (missing, or owned by another key) rather than the key.
+    /// The error's own signals decide when present: status `NOT_FOUND`, or a `details[].reason`
+    /// naming a file or a missing resource; reasons that name anything else (a blocked key, a disabled
+    /// service) mean a key problem even when the message mentions a file. Only a body with no reason
+    /// at all falls back to looking for the word "file" in the message.
+    private static func isFileError(_ data: Data, body: String) -> Bool {
+        if let error = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error {
+            if error.status?.uppercased() == "NOT_FOUND" { return true }
+            let reasons = (error.details ?? []).compactMap { $0.reason?.uppercased() }
+            if !reasons.isEmpty {
+                return reasons.contains { $0.contains("FILE") || $0.contains("NOT_FOUND") }
+            }
+        }
+        return body.localizedCaseInsensitiveContains("file")
+    }
+
     /// True for the 400 body Gemini sends for a bad key: error `status` or `details[].reason`
     /// `API_KEY_INVALID`, or a message saying "API key not valid".
     private static func isInvalidKey(_ data: Data) -> Bool {
@@ -227,6 +243,9 @@ private struct FileDTO: Decodable {
     var uri: String
     var mimeType: String?
     var state: String?
+    var error: FileError?
+
+    struct FileError: Decodable { var message: String? }
 
     var model: GeminiFile {
         let mapped: GeminiFile.State
@@ -235,7 +254,7 @@ private struct FileDTO: Decodable {
         case "FAILED": mapped = .failed
         default: mapped = .processing
         }
-        return GeminiFile(name: name, uri: uri, mimeType: mimeType, state: mapped)
+        return GeminiFile(name: name, uri: uri, mimeType: mimeType, state: mapped, failureMessage: error?.message)
     }
 }
 
