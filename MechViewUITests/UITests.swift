@@ -263,6 +263,88 @@ final class UITests: XCTestCase {
         capture("vehicle-recalls")
     }
 
+    // MARK: VIN scan
+
+    func testFindVINInVideoFillsTheField() {
+        let app = launch(fixture: "vin-scan-ready")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        capture("scan-sheet")
+
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        let candidates = app.descendants(matching: .any).matching(identifier: "vehicle.scanCandidate")
+        XCTAssertTrue(candidates.firstMatch.waitForExistence(timeout: 10), "The search offers candidates")
+        XCTAssertEqual(candidates.count, 2, "The fixture finds two VINs")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "vehicle.scanVerifyBadge").count, 1,
+            "Only the swapped read asks for a check")
+        capture("scan-candidates")
+
+        candidates.element(boundBy: 0).buttons.firstMatch.tap()
+        let field = app.textFields["vehicle.vinField"]
+        XCTAssertEqual(spokenFree(field.value), "1HGCM82633A004352", "Tapping a candidate fills the VIN field")
+        XCTAssertFalse(
+            app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists, "A barcode read needs no check note")
+        XCTAssertFalse(candidates.firstMatch.exists, "The list closes after a pick")
+        XCTAssertTrue(app.buttons["vehicle.lookUp"].isEnabled, "The mechanic can look the VIN up now")
+        capture("scan-picked")
+    }
+
+    func testVerifyNoteAppearsForASwappedCandidate() {
+        let app = launch(fixture: "vin-scan-ready")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        let candidates = app.descendants(matching: .any).matching(identifier: "vehicle.scanCandidate")
+        XCTAssertTrue(candidates.element(boundBy: 1).waitForExistence(timeout: 10))
+        XCTAssertTrue(
+            candidates.element(boundBy: 1).descendants(matching: .any)["vehicle.scanVerifyBadge"].exists,
+            "The second row carries the Verify characters badge")
+
+        candidates.element(boundBy: 1).buttons.firstMatch.tap()
+        let note = app.descendants(matching: .any)["vehicle.scanVerifyNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "A swapped read leaves a note under the field")
+        XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1M8GDM9AXKP042788")
+        capture("scan-verify-note")
+
+        // Editing the field takes the note away.
+        let field = app.textFields["vehicle.vinField"]
+        field.tap()
+        field.typeText("A")
+        XCTAssertFalse(note.waitForExistence(timeout: 2), "The note goes when the field text changes")
+    }
+
+    func testNoCameraOptionInSimulator() {
+        let app = launch(fixture: "vin-scan-ready")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        let menu = app.descendants(matching: .any)["vehicle.scanMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        XCTAssertTrue(
+            scanItem("vehicle.scanChoosePhoto", label: "Choose a photo", in: app).waitForExistence(timeout: 5),
+            "Choose a photo is offered")
+        XCTAssertTrue(
+            scanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app).exists, "Find VIN in video is offered")
+        XCTAssertFalse(
+            scanItem("vehicle.scanTakePhoto", label: "Take a photo", in: app).exists,
+            "Take a photo is hidden when there is no camera")
+        capture("scan-menu")
+    }
+
+    func testEmptyScanShowsTheMessage() {
+        let app = launch(fixture: "vin-scan-empty")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        let empty = app.descendants(matching: .any)["vehicle.scanEmpty"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 10), "An empty search says so")
+        XCTAssertEqual(
+            empty.label, "Couldn't read a VIN. The door-jamb sticker works best: take a close photo, or type it.")
+        XCTAssertFalse(app.descendants(matching: .any)["vehicle.scanCandidate"].exists)
+        capture("scan-empty")
+    }
+
     func testEmptyReportStillOffersTheVehicleCard() {
         let app = launch(fixture: "report-empty")
         openFirstRun(in: app)
@@ -298,6 +380,33 @@ final class UITests: XCTestCase {
         app.launchArguments = ["-UITestFixture", fixture]
         app.launch()
         return app
+    }
+
+    /// The VIN field's value is spelled out for VoiceOver ("1 H G ..."); this drops the spaces.
+    private func spokenFree(_ value: Any?) -> String {
+        (value as? String)?.replacingOccurrences(of: " ", with: "") ?? ""
+    }
+
+    private func openVehicleSheet(in app: XCUIApplication) {
+        let add = app.buttons["report.addVehicle"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "The report should offer to add a vehicle")
+        add.tap()
+        XCTAssertTrue(app.textFields["vehicle.vinField"].waitForExistence(timeout: 10), "The vehicle sheet opens")
+    }
+
+    /// A menu item, by identifier or (when the system menu drops it) by its title.
+    private func scanItem(_ id: String, label: String, in app: XCUIApplication) -> XCUIElement {
+        let byID = app.buttons[id]
+        return byID.exists ? byID : app.buttons[label]
+    }
+
+    private func chooseScanItem(_ id: String, label: String, in app: XCUIApplication) {
+        let menu = app.descendants(matching: .any)["vehicle.scanMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "The sheet offers Scan VIN")
+        menu.tap()
+        let item = scanItem(id, label: label, in: app)
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(label) is in the menu")
+        item.tap()
     }
 
     private func openFirstRun(in app: XCUIApplication) {

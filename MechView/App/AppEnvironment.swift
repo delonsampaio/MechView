@@ -72,6 +72,17 @@ final class AppEnvironment {
     let redactor: TextRedactor
     /// VIN decode and recalls (NHTSA). Never sees the Gemini key or transport.
     let vehicleProvider: any VehicleDataProvider
+    /// On-device VIN reading for the vehicle sheet's Scan VIN. Nothing it sees leaves the device.
+    let vinReader: any VINReading
+    let videoVINFinder: any VideoVINFinding
+    let cameraAccess: any CameraAccessChecking
+
+    /// `originalVideoURL` must be the run's `RunFile.original`, never `compressed.mp4`.
+    func makeScanModel(originalVideoURL: URL?, durationSeconds: Double?) -> VINScanViewModel {
+        VINScanViewModel(
+            reader: vinReader, videoFinder: videoVINFinder, camera: cameraAccess,
+            originalVideoURL: originalVideoURL, videoDurationSeconds: durationSeconds)
+    }
 
     /// NHTSA's own session: ephemeral (no on-disk cache of URLs that contain the VIN) and short
     /// timeouts. The Gemini transport's long timeouts are never reused for these small lookups.
@@ -117,6 +128,10 @@ final class AppEnvironment {
         self.keyProblem = problem
         self.redactor = TextRedactor(secrets: [apiKey])
         self.vehicleProvider = Self.makeVehicleProvider()
+        let reader = VisionVINReader()
+        self.vinReader = reader
+        self.videoVINFinder = VideoVINFinder(reader: reader)
+        self.cameraAccess = SystemCameraAccess()
         self.pipeline = ReportPipeline(
             store: store,
             service: service,
@@ -142,7 +157,10 @@ final class AppEnvironment {
         configProvider: any RunConfigProviding,
         playgroundConfig: PlaygroundConfigStore,
         keyProblem: String?,
-        vehicleProvider: any VehicleDataProvider = FixtureVehicleProvider()
+        vehicleProvider: any VehicleDataProvider = FixtureVehicleProvider(),
+        vinReader: any VINReading = VisionVINReader(),
+        videoVINFinder: (any VideoVINFinding)? = nil,
+        cameraAccess: any CameraAccessChecking = SystemCameraAccess()
     ) {
         self.store = store
         self.pipeline = pipeline
@@ -152,6 +170,9 @@ final class AppEnvironment {
         self.keyProblem = keyProblem
         self.redactor = TextRedactor()
         self.vehicleProvider = vehicleProvider
+        self.vinReader = vinReader
+        self.videoVINFinder = videoVINFinder ?? VideoVINFinder(reader: vinReader)
+        self.cameraAccess = cameraAccess
     }
     #endif
 }

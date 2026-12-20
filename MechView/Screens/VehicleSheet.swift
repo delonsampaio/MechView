@@ -84,7 +84,13 @@ struct VehicleReportCard: View {
 /// look-up in flight (the view model owns it); only Cancel does.
 struct VehicleSheet: View {
     @Bindable var vehicle: VehicleViewModel
+    /// The VIN scan (photo, camera, video). `nil` until the report has found the run's original video.
+    let scan: VINScanViewModel?
+    /// Puts a picked VIN in the field (the sheet's caller sets `VehicleViewModel.vinText`).
+    let onPick: (String) -> Void
     let onDone: () -> Void
+    /// The VIN last picked from the scan, so setting the field to it does not count as an edit.
+    @State private var pickedVIN: String?
     @FocusState private var vinFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -98,6 +104,7 @@ struct VehicleSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    scanSection
                     vinSection
                     warningBanner
                     suggestedVINButton
@@ -113,6 +120,13 @@ struct VehicleSheet: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
+            // The check-the-characters note lasts until the field is edited or a look-up starts.
+            .onChange(of: vehicle.vinText) { _, text in
+                if text != pickedVIN { scan?.verifyNote = nil }
+            }
+            .onChange(of: vehicle.phase) { _, phase in
+                if phase == .checking { scan?.verifyNote = nil }
+            }
             .navigationTitle("Vehicle")
             .navigationBarTitleDisplayMode(.inline)
             // A solid bar: the bright Look up button scrolls under it otherwise and bleeds through the blur.
@@ -128,6 +142,16 @@ struct VehicleSheet: View {
     }
 
     // MARK: VIN entry
+
+    @ViewBuilder
+    private var scanSection: some View {
+        if let scan {
+            VINScanSection(scan: scan, onPick: { vin in
+                pickedVIN = vin
+                onPick(vin)
+            })
+        }
+    }
 
     private var vinSection: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -149,6 +173,14 @@ struct VehicleSheet: View {
             Text("\(vehicle.vinText.count) of 17 characters")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let note = scan?.verifyNote {
+                Label(note, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(VehicleStyle.warningText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("vehicle.scanVerifyNote")
+            }
         }
     }
 
@@ -536,7 +568,7 @@ private struct RecallRow: View {
 // MARK: - Colours
 
 /// Severity text colours for the vehicle sheet, readable on the sheet surface in light and dark.
-private enum VehicleStyle {
+enum VehicleStyle {
     /// "2011 BMW X3" (year, make, model); `nil` when NHTSA gave none of them.
     static func title(for info: VehicleInfo) -> String? {
         let parts = [info.modelYear, info.make, info.model]
