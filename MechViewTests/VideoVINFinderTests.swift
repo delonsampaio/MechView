@@ -7,53 +7,6 @@ import MechViewKit
 import Testing
 @testable import MechView
 
-/// A scripted `VINReading`: records every call and returns what the script says for that call index.
-/// Recognised text is never printed.
-final class FakeVINReader: VINReading, @unchecked Sendable {
-    struct Call: Sendable {
-        let width: Int
-        let height: Int
-        let orientation: CGImagePropertyOrientation
-    }
-
-    private let lock = NSLock()
-    private var recorded: [Call] = []
-    private var firstFrame: CGImage?
-    private let script: @Sendable (Int) -> [RecognizedItem]
-    private let hook: (@Sendable (Int) async throws -> Void)?
-
-    init(
-        script: @escaping @Sendable (Int) -> [RecognizedItem] = { _ in [] },
-        hook: (@Sendable (Int) async throws -> Void)? = nil
-    ) {
-        self.script = script
-        self.hook = hook
-    }
-
-    var calls: [Call] { lock.withLock { recorded } }
-    var callCount: Int { lock.withLock { recorded.count } }
-    var firstImage: CGImage? { lock.withLock { firstFrame } }
-
-    func readItems(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [RecognizedItem] {
-        let index = lock.withLock { () -> Int in
-            recorded.append(Call(width: image.width, height: image.height, orientation: orientation))
-            if firstFrame == nil { firstFrame = image }
-            return recorded.count - 1
-        }
-        try await hook?(index)
-        return script(index)
-    }
-}
-
-/// Collects `(done, total)` progress reports.
-final class ProgressLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var entries: [(done: Int, total: Int)] = []
-
-    func record(_ done: Int, _ total: Int) { lock.withLock { entries.append((done, total)) } }
-    var values: [(done: Int, total: Int)] { lock.withLock { entries } }
-}
-
 @Suite(.serialized)
 struct VideoVINFinderTests {
     static let honda = "1HGCM82633A004352"
@@ -147,6 +100,7 @@ struct VideoVINFinderTests {
         #expect(!values.isEmpty)
         #expect(values.allSatisfy { $0.total == 6 })
         #expect(zip(values, values.dropFirst()).allSatisfy { $0.done <= $1.done })
+        #expect(values.first?.done == 0)  // "0 of 6" is reported before the first frame is read
         #expect(values.last?.done == 6)
     }
 
@@ -211,7 +165,15 @@ struct VideoVINFinderTests {
             if index == 1 { try await Task.sleep(for: .seconds(60)) }
         })
         let task = Task { try await Self.find(url, reader: reader) }
-        while reader.callCount < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while reader.callCount < 2 {
+            guard ContinuousClock.now < deadline else {
+                task.cancel()
+                Issue.record("the second frame was never read")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         try await Task.sleep(for: .milliseconds(200))
@@ -230,6 +192,18 @@ struct VideoVINFinderTests {
         #expect(reader.callCount == 0)
     }
 
+    @Test func cancellationIsCheckedBetweenFramesEvenIfTheReaderReturnsNormally() async throws {
+        let url = try await Self.plainClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        // The reader cancels its own task while reading frame 2 (index 1) and then returns normally.
+        let reader = FakeVINReader(hook: { index in
+            if index == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        })
+        let task = Task { try await Self.find(url, reader: reader) }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(reader.callCount == 2)
+    }
+
     // MARK: - Odd inputs
 
     @Test func zeroDurationReturnsEmptyWithoutReading() async throws {
@@ -240,6 +214,7 @@ struct VideoVINFinderTests {
         let result = try await Self.find(url, duration: 0, reader: reader, log: log)
         #expect(result.isEmpty)
         #expect(reader.callCount == 0)
+        #expect(log.values.isEmpty)
     }
 
     @Test func aMissingFileThrows() async {
@@ -284,52 +259,59 @@ struct VideoVINFinderTests {
     // MARK: - Failed frames (seam)
 
     @Test func aFrameThatFailsToDecodeIsSkipped() async throws {
-        let image = try #require(VisionVINReaderTests.blankImage())
+        let image = VisionVINReaderTests.blankImage()
         let reader = FakeVINReader { index in index == 1 ? Self.text(Self.honda) : [] }
         let log = ProgressLog()
-        let frames = AsyncStream<VideoVINFinder.FrameOutcome> { continuation in
-            continuation.yield(.decoded(image, seconds: 0))
-            continuation.yield(.failed)
-            continuation.yield(.decoded(image, seconds: 2))
-            continuation.finish()
-        }
-        let result = try await VideoVINFinder(reader: reader).scan(frames: frames, total: 3) { done, total in
-            log.record(done, total)
+        let result = try await VideoVINFinder(reader: reader).scan(
+            total: 3, progress: { done, total in log.record(done, total) }
+        ) { index in
+            // Frame 1 fails to decode; the reported time is whatever the decoder says (2.4, not a whole second).
+            index == 1 ? .failed : .decoded(image, seconds: index == 0 ? 0 : 2.4)
         }
         // The failed frame is not read, but it still counts toward progress.
         #expect(reader.callCount == 2)
         #expect(result.map(\.vin) == [Self.honda])
-        #expect(log.values.map(\.done) == [1, 2, 3])
+        #expect(result.first?.source == .video(seconds: 2.4))
+        #expect(log.values.map(\.done) == [0, 1, 2, 3])
     }
 
     // MARK: - Real Vision on a generated clip
 
-    @Test func findsAVINDrawnIntoARealClip() async throws {
-        let url = try await Self.vinClip(Self.honda, seconds: 3)
+    @Test func findsAVINDrawnIntoSomeFramesOfARealClip() async throws {
+        // 6 s clip; the VIN is on screen from 2 s to 4 s only.
+        let url = try await Self.vinClip(Self.honda, seconds: 6, visible: 2..<4)
         defer { try? FileManager.default.removeItem(at: url) }
-        let result = try await Self.find(url, duration: 3, reader: VisionVINReader())
+        let result = try await Self.find(url, duration: 6, reader: VisionVINReader())
         #expect(result.first?.vin == Self.honda)
-        guard case .video? = result.first?.source else {
+        guard case .video(let seconds)? = result.first?.source else {
             Issue.record("expected a video source")
             return
         }
+        // First seen in a frame inside the window, never before it.
+        #expect(seconds >= 1.99 && seconds < 4)
     }
 
-    /// A 1920x1080 clip, 5 frames per second, showing `vin` in large black text on white in every frame.
-    static func vinClip(_ vin: String, seconds: Double) async throws -> URL {
+    /// A 1920x1080 clip, 5 frames per second, showing `vin` in large black text on white (in every frame, or only
+    /// while the time is inside `visible`; the other frames are plain white).
+    static func vinClip(_ vin: String, seconds: Double, visible: Range<Double>? = nil) async throws -> URL {
         let width = 1920, height = 1080, fps = 5
-        let picture = VisionVINReaderTests.textImage([vin], size: CGSize(width: width, height: height))
-        var created: CVPixelBuffer?
-        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &created)
-        let buffer = try #require(created)
-        CVPixelBufferLockBaseAddress(buffer, [])
-        let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        context?.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        guard context != nil else { throw TestClipError.pixelBuffer }
+        func buffer(showing lines: [String]) throws -> CVPixelBuffer {
+            let picture = VisionVINReaderTests.textImage(lines, size: CGSize(width: width, height: height))
+            var created: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &created)
+            let buffer = try #require(created)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            guard let context = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { throw TestClipError.pixelBuffer }
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return buffer
+        }
+        let withVIN = try buffer(showing: [vin])
+        let blank = try buffer(showing: [])
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("vin-clip-\(UUID().uuidString).mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -349,7 +331,8 @@ struct VideoVINFinderTests {
         for index in 0..<Int(seconds * Double(fps)) {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
             let time = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
-            guard adaptor.append(buffer, withPresentationTime: time) else {
+            let showsVIN = visible?.contains(Double(index) / Double(fps)) ?? true
+            guard adaptor.append(showsVIN ? withVIN : blank, withPresentationTime: time) else {
                 throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "append")
             }
         }
@@ -360,5 +343,54 @@ struct VideoVINFinderTests {
             throw TestClipError.writerFailed(writer.error?.localizedDescription ?? "finishWriting")
         }
         return url
+    }
+}
+
+extension VideoVINFinderTests {
+    /// A scripted `VINReading`: records every call and returns what the script says for that call index.
+    /// Recognised text is never printed.
+    final class FakeVINReader: VINReading, @unchecked Sendable {
+        struct Call: Sendable {
+            let width: Int
+            let height: Int
+            let orientation: CGImagePropertyOrientation
+        }
+
+        private let lock = NSLock()
+        private var recorded: [Call] = []
+        private var firstFrame: CGImage?
+        private let script: @Sendable (Int) -> [RecognizedItem]
+        private let hook: (@Sendable (Int) async throws -> Void)?
+
+        init(
+            script: @escaping @Sendable (Int) -> [RecognizedItem] = { _ in [] },
+            hook: (@Sendable (Int) async throws -> Void)? = nil
+        ) {
+            self.script = script
+            self.hook = hook
+        }
+
+        var calls: [Call] { lock.withLock { recorded } }
+        var callCount: Int { lock.withLock { recorded.count } }
+        var firstImage: CGImage? { lock.withLock { firstFrame } }
+
+        func readItems(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [RecognizedItem] {
+            let index = lock.withLock { () -> Int in
+                recorded.append(Call(width: image.width, height: image.height, orientation: orientation))
+                if firstFrame == nil { firstFrame = image }
+                return recorded.count - 1
+            }
+            try await hook?(index)
+            return script(index)
+        }
+    }
+
+    /// Collects `(done, total)` progress reports.
+    final class ProgressLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [(done: Int, total: Int)] = []
+
+        func record(_ done: Int, _ total: Int) { lock.withLock { entries.append((done, total)) } }
+        var values: [(done: Int, total: Int)] { lock.withLock { entries } }
     }
 }

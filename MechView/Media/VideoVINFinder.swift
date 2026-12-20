@@ -6,6 +6,10 @@ import MechViewKit
 
 /// Looks for a VIN in the frames of the ORIGINAL walkaround video. Frames and recognized text stay in
 /// memory only: nothing is written, logged or put in an error.
+///
+/// Frames are decoded one at a time with `AVAssetImageGenerator.image(at:)`, and the next one is not requested
+/// until the previous one has been read. `images(for:)` is deliberately not used: it may decode ahead of its
+/// consumer, which would hold many large frames (up to 240 of them, 4K) in memory at once.
 protocol VideoVINFinding: Sendable {
     func find(
         in url: URL, durationSeconds: Double,
@@ -73,37 +77,44 @@ struct VideoVINFinder: VideoVINFinding {
         defer { generator.cancelAllCGImageGeneration() }
 
         let times = seconds.map { CMTime(seconds: $0, preferredTimescale: 600) }
-        let frames = generator.images(for: times).map { result -> FrameOutcome in
-            switch result {
-            case .success(let requestedTime, let image, _):
-                return .decoded(image, seconds: requestedTime.seconds)
-            case .failure:
+        return try await scan(total: times.count, progress: progress) { index in
+            do {
+                let (image, actual) = try await generator.image(at: times[index])
+                // Report where the picture really came from (tolerance lets it differ from the request).
+                let decodedAt = actual.seconds.isFinite ? actual.seconds : seconds[index]
+                return .decoded(image, seconds: decodedAt)
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch {
+                // A cancelled scan can surface as an AVFoundation error: still a cancellation.
+                try Task.checkCancellation()
                 return .failed
             }
         }
-        return try await scan(frames: frames, total: times.count, progress: progress)
     }
 
     // MARK: - Scan
 
-    /// Reads the frames one at a time, in order. A frame that failed to decode is skipped (it still counts toward
-    /// progress). Stops early only on a barcode-valid VIN, or on the same VIN at tier `.textValid` or better in two
-    /// frames: repeats of swapped, mapped or mismatch candidates never end the search.
-    func scan<Frames: AsyncSequence>(
-        frames: Frames, total: Int,
-        progress: @Sendable (_ done: Int, _ total: Int) -> Void
-    ) async throws -> [VINCandidate] where Frames.Element == FrameOutcome, Frames.Failure == Never {
+    /// Asks `frame` for each index in order and reads the picture before asking for the next one. A frame that
+    /// failed to decode is skipped (it still counts toward progress). Reports `(0, total)` first. Stops early only on
+    /// a barcode-valid VIN, or on the same VIN at tier `.textValid` or better in two frames: repeats of swapped,
+    /// mapped or mismatch candidates never end the search.
+    func scan(
+        total: Int,
+        progress: @Sendable (_ done: Int, _ total: Int) -> Void,
+        frame: (_ index: Int) async throws -> FrameOutcome
+    ) async throws -> [VINCandidate] {
         var perFrame: [[VINCandidate]] = []
         var trusted: [String: Int] = [:]
-        var done = 0
-        for await outcome in frames {
+        progress(0, total)
+        for index in 0..<total {
             try Task.checkCancellation()
-            done += 1
+            let outcome = try await frame(index)
             if case .decoded(let image, let seconds) = outcome {
                 let items = try await reader.readItems(in: image, orientation: .up)
                 let found = VINCandidateExtractor.candidates(from: items, source: .video(seconds: seconds))
                 perFrame.append(found)
-                progress(done, total)
+                progress(index + 1, total)
                 if found.contains(where: { $0.tier == .barcodeValid }) { break }
                 var seenThisFrame = Set<String>()
                 var repeated = false
@@ -113,7 +124,7 @@ struct VideoVINFinder: VideoVINFinding {
                 }
                 if repeated { break }
             } else {
-                progress(done, total)
+                progress(index + 1, total)
             }
         }
         try Task.checkCancellation()
