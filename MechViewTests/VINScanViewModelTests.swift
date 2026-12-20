@@ -160,6 +160,44 @@ private actor ScanVehicleProvider: VehicleDataProvider {
     }
 }
 
+/// A store whose first `state(for:)` throws, like a read that fails once.
+private final class FailFirstStateStore: InspectionStore, @unchecked Sendable {
+    private let inner: FileInspectionStore
+    private let lock = NSLock()
+    private var reads = 0
+
+    init(_ inner: FileInspectionStore) { self.inner = inner }
+
+    var readCount: Int { lock.withLock { reads } }
+
+    func state(for run: UUID) async throws -> RunState {
+        let attempt = lock.withLock { () -> Int in
+            reads += 1
+            return reads
+        }
+        if attempt == 1 { throw InspectionStoreError.runNotFound(run) }
+        return try await inner.state(for: run)
+    }
+
+    func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
+        try await inner.createRun(copying: source, durationSeconds: durationSeconds)
+    }
+    func save(_ state: RunState) async throws { try await inner.save(state) }
+    func update(_ run: UUID, _ change: @Sendable (inout RunState) -> Void) async throws -> RunState {
+        try await inner.update(run, change)
+    }
+    func write(_ data: Data, _ file: RunFile, run: UUID) async throws { try await inner.write(data, file, run: run) }
+    func read(_ file: RunFile, run: UUID) async throws -> Data? { try await inner.read(file, run: run) }
+    nonisolated func url(for file: RunFile, run: UUID) -> URL { inner.url(for: file, run: run) }
+    func listRuns() async throws -> [RunState] { try await inner.listRuns() }
+    func removeDerivedFiles(revision: Int, run: UUID) async throws {
+        try await inner.removeDerivedFiles(revision: revision, run: run)
+    }
+    func beginRevision(for run: UUID, config: GeminiRunConfig) async throws -> Int {
+        try await inner.beginRevision(for: run, config: config)
+    }
+}
+
 // MARK: - Builders
 
 private let honda = "1HGCM82633A004352"
@@ -364,15 +402,18 @@ struct VINScanViewModelTests {
         let video = folder.url.appendingPathComponent("original.mov")
         try Data(repeating: 1, count: 16).write(to: video)
         let gate = ScanGate()
-        let finder = ScanFinder(reports: [(3, 5)], gate: gate)
+        let finder = ScanFinder(gate: gate)
         let model = makeModel(finder: finder, video: video, duration: 5)
         let task = Task { await model.findInVideo() }
         await gate.waitForArrivals(1)
-        await waitUntil { model.phase == .searchingVideo(done: 3, total: 5) }
-        finder.progress?(2, 5)
         finder.progress?(3, 5)
-        try? await Task.sleep(for: .milliseconds(50))
+        await waitUntil { model.phase == .searchingVideo(done: 3, total: 5) }
         #expect(model.phase == .searchingVideo(done: 3, total: 5))
+        // A late, lower report ALONE: with no later report to overwrite it, only the guard keeps (3, 5).
+        finder.progress?(2, 5)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(model.phase == .searchingVideo(done: 3, total: 5))
+        // A higher one still advances.
         finder.progress?(4, 5)
         await waitUntil { model.phase == .searchingVideo(done: 4, total: 5) }
         #expect(model.phase == .searchingVideo(done: 4, total: 5))
@@ -545,6 +586,31 @@ struct VINScanViewModelTests {
         #expect(model.verifyNote == nil)
     }
 
+    @Test func aNewScanKeepsTheVerifyNoteOfTheVINInTheField() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let video = folder.url.appendingPathComponent("original.mov")
+        try Data(repeating: 1, count: 16).write(to: video)
+        let found = VINCandidate(vin: honda, tier: .textValid, source: .video(seconds: 1), confidence: nil)
+        let model = makeModel(finder: ScanFinder(result: [found]), video: video, duration: 5)
+        let swapped = VINCandidate(vin: otherVIN, tier: .textValidAfterOneSwap, source: .photo, confidence: nil)
+        _ = model.pick(swapped)
+        let note = try #require(model.verifyNote)
+        // Starting a search leaves the note (the field still holds the unchecked VIN) ...
+        await model.findInVideo()
+        #expect(model.phase == .results)
+        #expect(model.verifyNote == note)
+        // ... a photo scan too ...
+        await model.scan(data: photoData())
+        #expect(model.verifyNote == note)
+        // ... picking a verified candidate clears it, and so does reset().
+        _ = model.pick(found)
+        #expect(model.verifyNote == nil)
+        _ = model.pick(swapped)
+        model.reset()
+        #expect(model.verifyNote == nil)
+    }
+
     @Test func resetClearsEverything() async {
         let model = makeModel(reader: ScanReader(items: textItems(honda)))
         await model.scan(data: photoData())
@@ -598,5 +664,36 @@ struct VINScanViewModelTests {
         #expect(!json.contains(otherVIN))
         #expect(!json.contains("ZEBRAQUARTZ"))
         #expect(!json.lowercased().contains("candidate"))
+    }
+
+    // MARK: Run scan source
+
+    @Test func aFailedStateReadIsRetriedSoFindInVideoCanAppear() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let inner = FileInspectionStore(root: folder.url.appendingPathComponent("Inspections"))
+        let clip = folder.url.appendingPathComponent("source.mov")
+        try Data(repeating: 7, count: 2_000).write(to: clip)
+        let run = try await inner.createRun(copying: clip, durationSeconds: 60).id
+        let store = FailFirstStateStore(inner)
+        let source = RunScanSource(runID: run, store: store, makeScanModel: { url, seconds in
+            makeModel(video: url, duration: seconds)
+        })
+
+        await source.resolve()
+        let first = try #require(source.scan)
+        #expect(!source.isResolved)
+        #expect(!first.canFindInVideo, "No video info yet, but photo scans still work")
+
+        await source.resolve()
+        let second = try #require(source.scan)
+        #expect(source.isResolved)
+        #expect(second !== first)
+        #expect(second.canFindInVideo)
+
+        // Resolved: later calls neither read nor rebuild.
+        await source.resolve()
+        #expect(source.scan === second)
+        #expect(store.readCount == 2)
     }
 }

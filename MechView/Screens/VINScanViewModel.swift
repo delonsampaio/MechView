@@ -80,7 +80,7 @@ final class VINScanViewModel {
     private(set) var candidates: [VINCandidate] = []
     private(set) var cameraAccess: CameraAccess
     /// Shown under the VIN field after picking a candidate that needs checking. The sheet clears it when the
-    /// field text changes or a look-up starts.
+    /// field text changes or a look-up starts; a new scan leaves it alone, `reset()` clears it.
     var verifyNote: String?
 
     @ObservationIgnored private let reader: any VINReading
@@ -265,7 +265,8 @@ final class VINScanViewModel {
         generation += 1
         phase = busy
         candidates = []
-        verifyNote = nil
+        // `verifyNote` stays: it belongs to the VIN already in the field and lasts until that text changes or a
+        // look-up starts (the sheet clears it then), not until the next scan.
         return true
     }
 

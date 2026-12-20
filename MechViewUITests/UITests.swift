@@ -394,7 +394,8 @@ final class UITests: XCTestCase {
         XCTAssertTrue(app.textFields["vehicle.vinField"].waitForExistence(timeout: 10), "The vehicle sheet opens")
     }
 
-    /// A menu item, by identifier or (when the system menu drops it) by its title.
+    /// A menu item, by identifier or by its title: iOS menu items do not always surface their accessibility
+    /// identifiers, so the title is the fallback.
     private func scanItem(_ id: String, label: String, in app: XCUIApplication) -> XCUIElement {
         let byID = app.buttons[id]
         return byID.exists ? byID : app.buttons[label]
