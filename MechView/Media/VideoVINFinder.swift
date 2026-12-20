@@ -20,8 +20,13 @@ protocol VideoVINFinding: Sendable {
 struct VideoVINFinder: VideoVINFinding {
     /// At most this many frames are read, however long the video is.
     static let maxFrames = 240
-    /// About one frame per second of video.
-    static let stepSeconds = 1.0
+    /// One frame every half second through the middle of the video.
+    static let stepSeconds = 0.5
+    /// The mechanic often shows the VIN plate or sticker right at the start or end of the walkaround, and a plate
+    /// is only sharp and clean of stray neighbouring characters for a fraction of a second: sample the first and
+    /// last `edgeSeconds` more densely.
+    static let edgeStepSeconds = 0.25
+    static let edgeSeconds = 3.0
     /// Frames are decoded at most this large on the long edge (the VIN text needs the resolution).
     static let maximumLongEdge: CGFloat = 2560
     /// A nearby frame is fine: a walkaround VIN stays in view for longer than this.
@@ -41,16 +46,31 @@ struct VideoVINFinder: VideoVINFinding {
 
     // MARK: - Sample times
 
-    /// One time per second from 0 to the last decodable time (one frame before the end of the video track, via
-    /// the same clamp the frame extractor uses), stretched to a coarser step when that would pass `maxFrames`.
-    /// An unusable duration gives no times.
+    /// Every `edgeStepSeconds` through the first and last `edgeSeconds`, and every `stepSeconds` between them, up to
+    /// the last decodable time (one frame before the end of the video track, via the same clamp the frame extractor
+    /// uses). Never more than `maxFrames`: a long video gets a coarser middle, the dense edges stay. An unusable
+    /// duration gives no times.
     static func sampleTimes(durationSeconds: Double, videoEnd: Double?, frameInterval: Double) -> [Double] {
         guard durationSeconds.isFinite, durationSeconds > 0 else { return [] }
         let last = FrameExtractor.clampedTime(
             seconds: durationSeconds, end: videoEnd ?? durationSeconds, frameInterval: frameInterval)
-        let step = max(stepSeconds, last / Double(maxFrames - 1))
-        let count = min(maxFrames, Int(last / step) + 1)
-        return (0..<count).map { min(Double($0) * step, last) }
+        let head = (0..<Int(edgeSeconds / edgeStepSeconds)).map { Double($0) * edgeStepSeconds }.filter { $0 <= last }
+        let tailStart = max(edgeSeconds, last - edgeSeconds)
+        var tail: [Double] = []
+        var t = last
+        while t >= tailStart - 1e-9 {
+            tail.append(t)
+            t -= edgeStepSeconds
+        }
+        tail.reverse()
+        var middle: [Double] = []
+        let span = tailStart - edgeSeconds
+        let budget = maxFrames - head.count - tail.count
+        if span > 0, budget > 0 {
+            let step = max(stepSeconds, span / Double(budget))
+            middle = (0..<budget).map { edgeSeconds + Double($0) * step }.filter { $0 < tailStart - 1e-9 }
+        }
+        return head + middle + tail
     }
 
     // MARK: - Find

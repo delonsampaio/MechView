@@ -39,9 +39,37 @@ struct VideoVINFinderTests {
 
     // MARK: - Sample times (pure)
 
-    @Test func sampleTimesAreOnePerSecondOnAShortClip() {
+    @Test func sampleTimesAreDenseOnAShortClip() {
+        // A 6 s clip is all "edge": every quarter second from the start to one frame before the end.
         let times = VideoVINFinder.sampleTimes(durationSeconds: 6, videoEnd: 6, frameInterval: 0.1)
-        #expect(times == [0, 1, 2, 3, 4, 5])
+        #expect(times.count == 24)
+        #expect(times.first == 0)
+        #expect(abs((times.last ?? 0) - 5.9) < 1e-9)
+        #expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 })
+    }
+
+    @Test func sampleTimesAreDensestAtTheStartAndEnd() {
+        // The mechanic often shows the VIN plate right at the start or end; a plate in view for 1-2 s must not fall
+        // between two samples. First and last 3 s: every 0.25 s. In between: every 0.5 s.
+        let times = VideoVINFinder.sampleTimes(durationSeconds: 60, videoEnd: 60, frameInterval: 0.04)
+        let last = 60 - 0.04
+        let gaps = zip(times, times.dropFirst()).map { (at: $0, gap: $1 - $0) }
+        for g in gaps where g.at < 2.99 || g.at >= last - 3 {
+            #expect(g.gap <= 0.25 + 1e-9, "gap \(g.gap) at \(g.at)")
+        }
+        for g in gaps where g.at >= 3 && g.at < last - 3 - 0.5 {
+            #expect(abs(g.gap - 0.5) < 1e-9, "gap \(g.gap) at \(g.at)")
+        }
+        #expect(times.first == 0)
+        #expect(abs((times.last ?? 0) - last) < 1e-9)
+        #expect(times.count <= VideoVINFinder.maxFrames)
+    }
+
+    @Test func aLongClipKeepsItsDenseEdgesWhenTheMiddleIsStretched() {
+        let times = VideoVINFinder.sampleTimes(durationSeconds: 3600, videoEnd: 3600, frameInterval: 1.0 / 30)
+        #expect(times.prefix(12).elementsEqual((0..<12).map { Double($0) * 0.25 }))
+        let last = 3600 - 1.0 / 30
+        #expect(times.suffix(12).allSatisfy { $0 >= last - 3 - 1e-9 })
     }
 
     @Test func sampleTimesNeverExceedTheCap() {
@@ -60,7 +88,7 @@ struct VideoVINFinderTests {
     @Test func sampleTimesStayBeforeTheVideoTrackEnd() {
         // The container runs longer than the video track (audio outlasts it): stop one frame before the track end.
         let times = VideoVINFinder.sampleTimes(durationSeconds: 10, videoEnd: 4, frameInterval: 0.5)
-        #expect(times == [0, 1, 2, 3])
+        #expect(times.count == 15)
         #expect((times.last ?? 0) <= 4 - 0.5)
     }
 
@@ -78,7 +106,7 @@ struct VideoVINFinderTests {
     @Test func findsTheVINAndReportsTheFrameTime() async throws {
         let url = try await Self.plainClip()
         defer { try? FileManager.default.removeItem(at: url) }
-        let reader = FakeVINReader { index in index == 2 ? Self.text(Self.honda) : [] }
+        let reader = FakeVINReader { index in index == 8 ? Self.text(Self.honda) : [] }
         let result = try await Self.find(url, reader: reader)
         #expect(result.map(\.vin) == [Self.honda])
         #expect(result.first?.tier == .textValid)
@@ -88,7 +116,7 @@ struct VideoVINFinderTests {
         }
         #expect(abs(seconds - 2) < 0.01)
         // One sighting never stops the search.
-        #expect(reader.callCount == 6)
+        #expect(reader.callCount == 24)
     }
 
     @Test func progressIsMonotonicAndEndsAtTheTotal() async throws {
@@ -98,10 +126,10 @@ struct VideoVINFinderTests {
         _ = try await Self.find(url, reader: FakeVINReader(), log: log)
         let values = log.values
         #expect(!values.isEmpty)
-        #expect(values.allSatisfy { $0.total == 6 })
+        #expect(values.allSatisfy { $0.total == 24 })
         #expect(zip(values, values.dropFirst()).allSatisfy { $0.done <= $1.done })
-        #expect(values.first?.done == 0)  // "0 of 6" is reported before the first frame is read
-        #expect(values.last?.done == 6)
+        #expect(values.first?.done == 0)  // "0 of 24" is reported before the first frame is read
+        #expect(values.last?.done == 24)
     }
 
     @Test func aBarcodeHitStopsTheSearch() async throws {
@@ -126,7 +154,7 @@ struct VideoVINFinderTests {
         #expect(result.first?.vin == Self.honda)
         #expect(result.first?.seenInFrames == 2)
         #expect(log.values.last?.done == 4)
-        #expect(log.values.last?.total == 6)
+        #expect(log.values.last?.total == 24)
     }
 
     @Test func repeatedSwapCandidatesNeverStopTheSearch() async throws {
@@ -134,7 +162,7 @@ struct VideoVINFinderTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let reader = FakeVINReader { _ in Self.text(Self.hondaSwapped) }
         let result = try await Self.find(url, reader: reader)
-        #expect(reader.callCount == 6)
+        #expect(reader.callCount == 24)
         #expect(result.first?.tier == .textValidAfterOneSwap)
         #expect(result.first?.vin == Self.honda)
     }
@@ -144,7 +172,7 @@ struct VideoVINFinderTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let reader = FakeVINReader { _ in Self.text("VIN " + Self.mismatch) }
         let result = try await Self.find(url, reader: reader)
-        #expect(reader.callCount == 6)
+        #expect(reader.callCount == 24)
         #expect(result.first?.tier == .checksumMismatchNearVIN)
     }
 
@@ -154,7 +182,7 @@ struct VideoVINFinderTests {
         let reader = FakeVINReader()
         let result = try await Self.find(url, reader: reader)
         #expect(result.isEmpty)
-        #expect(reader.callCount == 6)
+        #expect(reader.callCount == 24)
     }
 
     @Test func cancellationMidRunThrowsAndStopsReading() async throws {

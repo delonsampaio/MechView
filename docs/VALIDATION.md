@@ -115,3 +115,11 @@ Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/20
 6. Look at the new rows in Dark Mode and at a large text size (Settings > Accessibility > Display & Text Size > Larger Text).
 7. In Console (Mac, filter `VINReader`), check you do NOT see "Barcode detector unavailable; reading text only." during a sticker photo: if you do, barcode reading is broken on the phone and I need to know.
 8. Tell me the outcomes without pasting any VIN.
+
+## M2 slice 1b: owner phone results (2026-12-20)
+- Plate photo: VIN found. Door-jamb sticker photo: VIN found. Door-jamb sticker in a walkaround clip: VIN found.
+- Plate in a walkaround clip (plate in view about 1-2 s, at the start): MISSED with 1 frame/s sampling.
+- Diagnosis (clip copied to the Mac, Vision run frame by frame, counts only, no VIN printed): in most frames Vision read the VIN with 1-3 extra letters attached (token of 18-21 characters, no space), which the exact-17 token rule rejects. Clean 17-character reads existed only between about 1.2 s and 1.8 s, which 0/1/2 s sampling stepped over. The 2560 px frame cap was not the cause (same reads at 2560 and at full 4K).
+- Fix: sample every 0.25 s in the first and last 3 s, every 0.5 s in between, still capped at 240 frames (VideoVINFinder.sampleTimes). The plate appears as a "Verify characters" candidate because Vision reads 0 as O.
+- Not built, parked: trimming up to 3 stray characters from the ends of a long token when the remaining 17 pass the check digit (would be "Verify characters" only). Revisit if the plate still fails on the phone.
+- Still to report from the phone: barcode Console check (`VINReader`), glare plate, library photo/Live Photo, camera denied, Dark Mode/large text.
