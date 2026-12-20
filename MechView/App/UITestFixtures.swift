@@ -84,17 +84,24 @@ struct ReadyVehicleProvider: VehicleDataProvider {
                     summary: "The fuel pump may fail, causing the engine to stall while driving.",
                     consequence: "An engine stall increases the risk of a crash.",
                     remedy: "Dealers will replace the fuel pump free of charge.",
-                    reportReceivedDateText: "01/03/2020", reportReceivedDate: nil, manufacturer: "BMW of North America, LLC",
+                    reportReceivedDateText: "01/03/2020", reportReceivedDate: Self.utcDate(2020, 3, 1), manufacturer: "BMW of North America, LLC",
                     notes: nil, parkIt: true, parkOutSide: false, overTheAirUpdate: false),
                 Recall(
                     campaignNumber: "00V000002", component: "BACK OVER PREVENTION:REAR VISIBILITY",
                     summary: "The rear camera image may not display.",
                     consequence: "A missing camera image can reduce rear visibility.",
                     remedy: "Dealers will update the software free of charge.",
-                    reportReceivedDateText: "15/06/2021", reportReceivedDate: nil, manufacturer: "BMW of North America, LLC",
+                    reportReceivedDateText: "15/06/2021", reportReceivedDate: Self.utcDate(2021, 6, 15), manufacturer: "BMW of North America, LLC",
                     notes: nil, parkIt: false, parkOutSide: false, overTheAirUpdate: true),
             ],
             fetchedAt: Date())
+    }
+
+    /// UTC midnight, like the dates the real provider parses.
+    private static func utcDate(_ year: Int, _ month: Int, _ day: Int) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar.date(from: DateComponents(year: year, month: month, day: day))
     }
 
     func recallsUnderDecodedName(for vehicle: VehicleInfo) async throws -> RecallLookup {

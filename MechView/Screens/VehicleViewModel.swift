@@ -156,6 +156,22 @@ final class VehicleViewModel {
         return vehicle.trusted ? shown : "\(shown) (unverified decode)"
     }
 
+    /// The recalls as the sheet lists them: Do-Not-Drive first, then newest report date first, recalls
+    /// without a parsed date last. Ties keep NHTSA's order (the sort is stable).
+    var sortedRecalls: [Recall] {
+        let recalls = record?.recalls?.recalls ?? []
+        return recalls.enumerated().sorted { lhs, rhs in
+            let (a, b) = (lhs.element, rhs.element)
+            if a.parkIt != b.parkIt { return a.parkIt }
+            switch (a.reportReceivedDate, b.reportReceivedDate) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
     /// The sheet's recalls header, naming what was queried. `nil` without a decode.
     var recallsHeader: String? {
         guard record?.vehicle != nil else { return nil }

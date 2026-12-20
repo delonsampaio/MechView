@@ -343,7 +343,7 @@ struct VehicleSheet: View {
                         .accessibilityIdentifier("vehicle.recallsNote")
                 }
                 modelPicker
-                ForEach(Array((vehicle.record?.recalls?.recalls ?? []).enumerated()), id: \.offset) { _, recall in
+                ForEach(Array(vehicle.sortedRecalls.enumerated()), id: \.offset) { _, recall in
                     RecallRow(recall: recall)
                 }
             }
@@ -409,7 +409,6 @@ private struct RecallRow: View {
                 detail("Summary", recall.summary)
                 detail("Consequence", recall.consequence)
                 detail("Remedy", recall.remedy)
-                detail("Received", receivedText)
                 if recall.parkOutSide {
                     Label("NHTSA advises parking outside", systemImage: "house.slash")
                         .font(.footnote.weight(.semibold))
@@ -433,12 +432,14 @@ private struct RecallRow: View {
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Campaign \(recall.campaignNumber)")
+                Text(captionText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // One VoiceOver label for the row title: Do Not Drive, component, report date and campaign.
+            .accessibilityElement(children: .combine)
         }
         // The disclosure tints its label with the accent colour; recall text stays neutral.
         .tint(.primary)
@@ -448,8 +449,19 @@ private struct RecallRow: View {
         .accessibilityIdentifier("vehicle.recallRow")
     }
 
-    private var receivedText: String {
-        recall.reportReceivedDate?.formatted(date: .long, time: .omitted) ?? recall.reportReceivedDateText
+    /// "Reported 1 Mar 2020 · Campaign X"; just "Campaign X" when the report date is unknown.
+    private var reportedText: String? {
+        // NHTSA dates are parsed as UTC midnight, so format in UTC or a US device shows the day before.
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: TimeZone(identifier: "UTC")!)
+        let text = recall.reportReceivedDate?.formatted(style) ?? recall.reportReceivedDateText
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var captionText: String {
+        let campaign = "Campaign \(recall.campaignNumber)"
+        guard let reported = reportedText else { return campaign }
+        return "Reported \(reported) · \(campaign)"
     }
 
     @ViewBuilder

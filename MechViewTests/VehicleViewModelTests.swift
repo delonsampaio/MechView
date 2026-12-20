@@ -615,6 +615,43 @@ struct VehicleViewModelTests {
         #expect(try await rig.savedRecord(run)?.recalls?.queriedModel == "F-150")
     }
 
+    @Test func sortedRecallsPutDoNotDriveFirstThenNewestWithUndatedLastAndTiesStable() async throws {
+        func dated(_ number: String, day: Double?, parkIt: Bool = false) -> Recall {
+            var r = recall(number)
+            r.reportReceivedDate = day.map { Date(timeIntervalSince1970: $0 * 86_400) }
+            r.parkIt = parkIt
+            return r
+        }
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let lookupWithRecalls = lookup(
+            .checked,
+            recalls: [
+                dated("old", day: 100),
+                dated("undated-a", day: nil),
+                dated("new", day: 300),
+                dated("park-old", day: 50, parkIt: true),
+                dated("tie-a", day: 200),
+                dated("park-undated", day: nil, parkIt: true),
+                dated("tie-b", day: 200),
+                dated("park-new", day: 400, parkIt: true),
+                dated("undated-b", day: nil),
+            ])
+        let model = VehicleViewModel(
+            runID: run, store: rig.store,
+            provider: FakeVehicleProvider(decode: [.success(vehicle())], recalls: [.success(lookupWithRecalls)]))
+        #expect(model.sortedRecalls.isEmpty)
+        model.vinText = validVIN
+
+        await model.lookUp()
+
+        #expect(model.sortedRecalls.map(\.campaignNumber) == [
+            "park-new", "park-old", "park-undated", "new", "tie-a", "tie-b", "old", "undated-a", "undated-b",
+        ])
+        #expect(model.recallsHeader == "Recalls (9) for 2003 HONDA Accord")
+    }
+
     @Test func noMatchShowsNeutralMessageNotZero() async throws {
         let rig = VehicleRig()
         defer { rig.cleanUp() }
