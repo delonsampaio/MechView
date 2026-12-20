@@ -96,6 +96,18 @@ final class HomeViewModel {
     /// `nil` when a usable key was found; otherwise the banner text.
     let keyProblem: String?
     var canImport: Bool { keyProblem == nil }
+
+    /// The message when the inspection list cannot be read. It has its own alert title (see `errorTitle`):
+    /// it is not about a video.
+    static let listLoadMessage = "Couldn't load your inspections. Close and reopen MechView to try again."
+    /// The alert's title: neutral for a list-load failure, about the video for everything else.
+    var errorTitle: String {
+        errorMessage == Self.listLoadMessage ? "Couldn't complete that" : "Can't use that video"
+    }
+    /// The empty list's hint. With import disabled (the key banner is up) it must not invite one.
+    var emptyDescription: String {
+        canImport ? "Pick a walkaround video to make a report." : "Fix the setup issue above to start an inspection."
+    }
     var pendingLongImport: Bool { pending != nil }
     /// The detached task that runs the pipeline for the newest import. Tests await it.
     private(set) var pipelineStartTask: Task<Void, Never>?
@@ -151,7 +163,7 @@ final class HomeViewModel {
             rows = loaded
         } catch {
             guard generation == refreshGeneration else { return }
-            errorMessage = "Couldn't load your inspections."
+            errorMessage = Self.listLoadMessage
         }
     }
 
@@ -266,6 +278,16 @@ struct ProgressStep: Identifiable, Equatable {
     let title: String
     let status: Status
     var id: String { title }
+
+    /// What VoiceOver says after the title: the icon alone carries this meaning on screen.
+    var accessibilityStatus: String {
+        switch status {
+        case .done: "done"
+        case .current: "in progress"
+        case .failed: "failed"
+        case .pending: "waiting"
+        }
+    }
 }
 
 @MainActor @Observable
@@ -305,7 +327,8 @@ final class RunViewModel {
 
     // MARK: Derived state
 
-    enum HeaderState: Equatable { case working, failed, done }
+    /// `.partial`: the report exists but some arrows are missing (neutral, not an error).
+    enum HeaderState: Equatable { case working, failed, partial, done }
 
     /// A retry has been asked for and the pipeline has not yet moved the run off `.failed`.
     /// From the first non-failed update on, the run's own stage speaks again.
@@ -315,7 +338,7 @@ final class RunViewModel {
     var headerState: HeaderState {
         if isShowingRetry { return .working }
         switch stage {
-        case .failed: return .failed
+        case .failed: return isPartial ? .partial : .failed
         case .rendered: return .done
         default: return .working
         }
@@ -332,8 +355,9 @@ final class RunViewModel {
     }
 
     var statusText: String {
-        if isShowingRetry { return "Retrying\u{2026}" }
+        if isShowingRetry { return "Trying again\u{2026}" }
         guard let stage else { return "Saving video\u{2026}" }
+        if stage == .failed, isPartial { return partialHeader }
         return Self.statusText(for: stage)
     }
 
@@ -342,9 +366,9 @@ final class RunViewModel {
         switch stage {
         case .saved: "Compressing\u{2026}"
         case .compressed, .uploading: "Uploading\u{2026}"
-        case .uploaded: "Analyzing the video\u{2026}"
-        case .pass1Done: "Locating parts in frames\u{2026}"
-        case .pass2Done: "Drawing callouts\u{2026}"
+        case .uploaded: "Writing up your notes\u{2026}"
+        case .pass1Done: "Locating parts in the frames\u{2026}"
+        case .pass2Done: "Drawing arrows\u{2026}"
         case .rendered: "Done"
         case .failed: "Something went wrong"
         }
@@ -361,15 +385,18 @@ final class RunViewModel {
     /// Failed in Pass 2, but a report exists.
     var isPartial: Bool { canRetry && hasReport }
     var canOpenReport: Bool { isPartial }
-    let partialMessage = "Some arrows couldn't be placed."
+    /// The header while a report exists but some arrows are missing, and the body under it.
+    let partialHeader = "Report ready (some arrows missing)"
+    let partialMessage = "You can open the report now, or try again to place the missing arrows."
 
     /// Shown while a run is working: the upload fails if the app leaves the foreground (a background
-    /// upload session is out of scope for M1). Hidden once the run is done or has failed.
-    static let keepOpenHint = "Keep MechView open while it uploads."
+    /// upload session is out of scope for M1), and the later steps need the app too. Hidden once the run
+    /// is done or has failed.
+    static let keepOpenHint = "Keep MechView open until the report is ready."
     var keepOpenHint: String? { isActive ? Self.keepOpenHint : nil }
 
     var steps: [ProgressStep] {
-        let titles = ["Prepare video", "Upload", "Analyze video", "Find defects", "Draw callouts"]
+        let titles = ["Prepare video", "Upload", "Write up notes", "Locate parts", "Draw arrows"]
         let failedIndex = stage == .failed ? Self.stepIndex(failedStage: state?.failedStage) : nil
         let current = Self.stepIndex(completed: stage)
         return titles.enumerated().map { index, title in
@@ -461,7 +488,7 @@ final class RunViewModel {
             await apply(try await store.state(for: runID))
             loadError = nil
         } catch {
-            loadError = "This inspection could not be opened."
+            loadError = "Couldn't open this inspection. Go back and try again."
         }
     }
 
@@ -579,7 +606,7 @@ final class ReportViewModel {
     private(set) var sections: [ReportSection] = []
     private(set) var counts: [SeverityCount] = Severity.allCases.map { SeverityCount(severity: $0, count: 0) }
 
-    let emptyMessage = "No issues were reported in this inspection."
+    let emptyMessage = "No findings were recorded from this video. If you spoke findings, try a clearer recording."
     /// When the inspection was recorded (the run's creation), else when the report was made.
     private(set) var inspectionDate: Date?
     /// Pass 1 findings the app could not read (`dropped` in `pass1.json`). Zero when all were read.
@@ -589,8 +616,8 @@ final class ReportViewModel {
     var droppedNote: String? {
         switch droppedCount {
         case ..<1: nil
-        case 1: "1 finding couldn't be read from the video."
-        default: "\(droppedCount) findings couldn't be read from the video."
+        case 1: "1 note from the video couldn't be included. Review the video to be sure nothing was missed."
+        default: "\(droppedCount) notes from the video couldn't be included. Review the video to be sure nothing was missed."
         }
     }
 
@@ -623,8 +650,8 @@ final class ReportViewModel {
             droppedCount = await Self.droppedCount(in: store, run: runID, revision: revision)
             phase = .loaded
         } catch {
-            let text = (error as? LocalizedError)?.errorDescription
-            phase = .failed(redactor(text ?? "The report could not be opened."))
+            // The cause (a missing file, a decode error) is no use to a mechanic; the next step is.
+            phase = .failed(redactor("Couldn't open this report. Go back and try again."))
         }
     }
 

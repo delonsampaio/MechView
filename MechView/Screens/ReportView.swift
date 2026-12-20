@@ -9,6 +9,8 @@ struct ReportView: View {
     @State private var vehicle: VehicleViewModel?
     @State private var showsVehicleSheet = false
     @State private var vehicleLoaded = false
+    /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
+    @State private var containerHeight: CGFloat = 0
 
     init(model: ReportViewModel, makeVehicleModel: @escaping @MainActor () -> VehicleViewModel) {
         _model = State(initialValue: model)
@@ -39,13 +41,14 @@ struct ReportView: View {
                             .accessibilityIdentifier("report.empty")
                         droppedNote
                     }
-                    .padding(24)
+                    .padding(16)
                     .frame(maxWidth: .infinity)
                 } else {
                     loadedContent
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -84,6 +87,12 @@ struct ReportView: View {
         }
     }
 
+    /// A portrait photo would take over the screen; it gets at most this much. No cap until the height is known.
+    private var maxPhotoHeight: CGFloat {
+        containerHeight > 0 ? containerHeight * Self.photoHeightShare : .infinity
+    }
+    static let photoHeightShare: CGFloat = 0.6
+
     private var loadedContent: some View {
         LazyVStack(alignment: .leading, spacing: 16, pinnedViews: []) {
             if let date = model.inspectionDate {
@@ -97,7 +106,7 @@ struct ReportView: View {
             droppedNote
             ForEach(model.sections) { section in
                 ForEach(section.cards) { card in
-                    FindingCardView(card: card)
+                    FindingCardView(card: card, maxPhotoHeight: maxPhotoHeight)
                 }
             }
         }
@@ -107,9 +116,17 @@ struct ReportView: View {
 
 private struct CountsHeader: View {
     let counts: [SeverityCount]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Three tiles side by side normally; stacked at accessibility sizes so no label truncates.
+    private var layout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
+        layout {
             ForEach(counts, id: \.severity) { entry in
                 VStack(spacing: 2) {
                     Text("\(entry.count)").font(.title.weight(.bold))
@@ -130,6 +147,9 @@ private struct CountsHeader: View {
 
 private struct FindingCardView: View {
     let card: ReportCard
+    /// The tallest the photo may be (portrait frames are otherwise ~70% of the screen).
+    let maxPhotoHeight: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -140,7 +160,7 @@ private struct FindingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 image
                 if card.showsNoArrowNote {
-                    Label("No arrow for this finding", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                    Label("Photo shown without an arrow.", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -163,7 +183,11 @@ private struct FindingCardView: View {
     }
 
     private var band: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        // Icon, component and severity in a row; stacked at accessibility sizes so nothing truncates.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return layout {
             Image(systemName: card.severity.systemImage)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.component).font(.headline)
@@ -171,7 +195,7 @@ private struct FindingCardView: View {
                     Text("Measured: \(measured)").font(.subheadline)
                 }
             }
-            Spacer(minLength: 8)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
             Text(card.severity.label).font(.caption.weight(.bold))
         }
         .foregroundStyle(card.severity.onColor)
@@ -188,6 +212,7 @@ private struct FindingCardView: View {
                 switch phase {
                 case .success(let image):
                     image.resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: maxPhotoHeight)
                 case .failure:
                     EmptyView()
                 default:
@@ -195,7 +220,7 @@ private struct FindingCardView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityLabel("Frame showing \(card.component)")
+            .accessibilityLabel("Photo of \(card.component)")
         }
     }
 }

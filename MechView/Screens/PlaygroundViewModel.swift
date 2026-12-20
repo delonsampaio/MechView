@@ -545,6 +545,8 @@ final class PlaygroundViewModel {
     }
 
     private func readable(_ error: any Error) -> String {
+        // The developer tool keeps the raw detail of a Gemini error (still redacted).
+        if let gemini = error as? GeminiError { return redactor(gemini.technicalDescription) }
         let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         return redactor(text)
     }

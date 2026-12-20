@@ -181,6 +181,8 @@ struct HookedStore: InspectionStore {
     var beforeStateReadOf: @Sendable (UUID) async -> Void = { _ in }
     /// Runs after the real list was read and before it is returned: the result is already stale.
     var afterListRuns: @Sendable () async -> Void = {}
+    /// When set, `listRuns` throws it.
+    var listRunsError: (any Error)? = nil
 
     func createRun(copying source: URL, durationSeconds: Double) async throws -> RunState {
         try await base.createRun(copying: source, durationSeconds: durationSeconds)
@@ -198,6 +200,7 @@ struct HookedStore: InspectionStore {
     func read(_ file: RunFile, run: UUID) async throws -> Data? { try await base.read(file, run: run) }
     nonisolated func url(for file: RunFile, run: UUID) -> URL { base.url(for: file, run: run) }
     func listRuns() async throws -> [RunState] {
+        if let listRunsError { throw listRunsError }
         let runs = try await base.listRuns()
         await afterListRuns()
         return runs
@@ -323,7 +326,7 @@ struct ViewModelTests {
         #expect(model.phase == .loaded)
         #expect(model.isEmpty)
         #expect(model.sections.isEmpty)
-        #expect(model.emptyMessage == "No issues were reported in this inspection.")
+        #expect(model.emptyMessage == "No findings were recorded from this video. If you spoke findings, try a clearer recording.")
         #expect(model.counts.allSatisfy { $0.count == 0 })
     }
 
@@ -343,13 +346,13 @@ struct ViewModelTests {
         await model.load()
 
         #expect(model.droppedCount == 2)
-        #expect(model.droppedNote == "2 findings couldn't be read from the video.")
+        #expect(model.droppedNote == "2 notes from the video couldn't be included. Review the video to be sure nothing was missed.")
 
         // One entry reads in the singular.
         let one = #"{"rawResponse":"x","findings":[],"dropped":[{"index":0,"reason":"bad"}]}"#
         try await rig.store.write(Data(one.utf8), .pass1(1), run: state.id)
         await model.load()
-        #expect(model.droppedNote == "1 finding couldn't be read from the video.")
+        #expect(model.droppedNote == "1 note from the video couldn't be included. Review the video to be sure nothing was missed.")
     }
 
     @Test func noDroppedFindingsMeansNoNote() async throws {
@@ -387,7 +390,7 @@ struct ViewModelTests {
             Issue.record("expected .failed, got \(model.phase)")
             return
         }
-        #expect(!message.isEmpty)
+        #expect(message == "Couldn't open this report. Go back and try again.")
         #expect(!model.isEmpty)  // an error is not "no findings"
     }
 
@@ -537,7 +540,11 @@ struct ViewModelTests {
         #expect(model.isPartial)
         #expect(model.canOpenReport)
         #expect(model.canRetry)
-        #expect(model.partialMessage == "Some arrows couldn't be placed.")
+        #expect(model.partialMessage == "You can open the report now, or try again to place the missing arrows.")
+        // A report exists, so the header is neutral: not the red "Something went wrong".
+        #expect(model.partialHeader == "Report ready (some arrows missing)")
+        #expect(model.headerState == .partial)
+        #expect(model.statusText == "Report ready (some arrows missing)")
         #expect(!model.isFinished, "a partial run does not auto-open the report")
     }
 
@@ -550,8 +557,8 @@ struct ViewModelTests {
 
         let expected: [(RunStage, String)] = [
             (.saved, "Compressing\u{2026}"), (.compressed, "Uploading\u{2026}"), (.uploading, "Uploading\u{2026}"),
-            (.uploaded, "Analyzing the video\u{2026}"), (.pass1Done, "Locating parts in frames\u{2026}"),
-            (.pass2Done, "Drawing callouts\u{2026}"), (.rendered, "Done"),
+            (.uploaded, "Writing up your notes\u{2026}"), (.pass1Done, "Locating parts in the frames\u{2026}"),
+            (.pass2Done, "Drawing arrows\u{2026}"), (.rendered, "Done"),
         ]
         for (stage, text) in expected {
             #expect(RunViewModel.statusText(for: stage) == text, "\(stage)")
@@ -594,13 +601,13 @@ struct ViewModelTests {
     @Test func processingShowsTheKeepOpenHintOnlyWhileTheRunIsActive() async throws {
         let rig = Rig()
         defer { rig.cleanUp() }
-        #expect(RunViewModel.keepOpenHint == "Keep MechView open while it uploads.")
+        #expect(RunViewModel.keepOpenHint == "Keep MechView open until the report is ready.")
 
         let working = try await rig.makeRun { $0.stage = .uploading }
         let workingModel = runModel(rig, run: working.id)
         #expect(workingModel.keepOpenHint == nil, "nothing loaded yet")
         await workingModel.observe()
-        #expect(workingModel.keepOpenHint == "Keep MechView open while it uploads.")
+        #expect(workingModel.keepOpenHint == "Keep MechView open until the report is ready.")
 
         let done = try await rig.makeRun { $0.stage = .rendered }
         let doneModel = runModel(rig, run: done.id)
@@ -636,7 +643,7 @@ struct ViewModelTests {
         await model.observe()
 
         #expect(model.state?.stage == .pass1Done)
-        #expect(model.statusText == "Locating parts in frames\u{2026}")
+        #expect(model.statusText == "Locating parts in the frames\u{2026}")
         #expect(await pipeline.subscriptions == 1)
     }
 
@@ -753,11 +760,72 @@ struct ViewModelTests {
         let retryTask = Task { await retrying.retry() }
         await gated.waitUntilStartCalled()
         #expect(retrying.headerState == .working)
-        #expect(retrying.statusText == "Retrying\u{2026}")
+        #expect(retrying.statusText == "Trying again\u{2026}")
         #expect(retrying.failureMessage == nil)
         await gated.releaseStart()
         await retryTask.value
         #expect(retrying.headerState == .failed, "back to the stored state once the retry call returns")
+    }
+
+    @Test func processingStepsUseScribeNotDiagnosisWording() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun { $0.stage = .pass1Done }
+        let model = runModel(rig, run: state.id)
+        await model.observe()
+        #expect(model.steps.map(\.title) == ["Prepare video", "Upload", "Write up notes", "Locate parts", "Draw arrows"])
+        #expect(model.steps.map(\.status) == [.done, .done, .done, .current, .pending])
+        #expect(model.steps.map(\.accessibilityStatus) == ["done", "done", "done", "in progress", "waiting"])
+        #expect(ProgressStep(title: "x", status: .failed).accessibilityStatus == "failed")
+    }
+
+    @Test func stepsNeverMentionCalloutsOrDefects() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let state = try await rig.makeRun()
+        let model = runModel(rig, run: state.id)
+        let words = (model.steps.map(\.title) + ([.saved, .compressed, .uploading, .uploaded, .pass1Done, .pass2Done, .rendered, .failed] as [RunStage])
+            .map { RunViewModel.statusText(for: $0) })
+            .joined(separator: " ").lowercased()
+        #expect(!words.contains("callout"))
+        #expect(!words.contains("defect"))
+        #expect(!words.contains("analy"))
+    }
+
+    @Test func runLoadFailureSaysWhatToDo() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let model = runModel(rig, run: UUID())  // no such run
+        await model.observe()
+        #expect(model.loadError == "Couldn't open this inspection. Go back and try again.")
+    }
+
+    @Test func homeListLoadFailureUsesItsOwnNeutralAlert() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        struct Boom: Error {}
+        let store = HookedStore(base: rig.store, listRunsError: Boom())
+        let model = HomeViewModel(
+            store: store, pipeline: FakePipeline(), configProvider: FixedConfig(), keyProblem: nil,
+            durationLoader: { _ in 30 }, freeBytes: { 10_000_000_000 })
+        await model.refresh()
+        #expect(model.errorMessage == "Couldn't load your inspections. Close and reopen MechView to try again.")
+        #expect(model.errorTitle == "Couldn't complete that")
+
+        // A video problem keeps the video alert title.
+        let copy = try rig.makePickerCopy()
+        let short = homeModel(rig, duration: 0.4)
+        _ = await short.importVideo(copy)
+        #expect(short.errorTitle == "Can't use that video")
+    }
+
+    @Test func homeEmptyStateDoesNotInviteAnImportThatIsDisabled() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let ready = homeModel(rig)
+        #expect(ready.emptyDescription == "Pick a walkaround video to make a report.")
+        let blocked = homeModel(rig, keyProblem: "No key")
+        #expect(blocked.emptyDescription == "Fix the setup issue above to start an inspection.")
     }
 
     // MARK: Retry
@@ -784,7 +852,7 @@ struct ViewModelTests {
         await pipeline.waitUntilStartCalled()
         #expect(idle.current, "the retried upload keeps the screen awake")
         #expect(model.isActive)
-        #expect(model.statusText == "Retrying\u{2026}")
+        #expect(model.statusText == "Trying again\u{2026}")
         #expect(model.steps.map(\.status) == [.done, .current, .pending, .pending, .pending], "no red step while retrying")
         #expect(model.failureMessage == nil)
 

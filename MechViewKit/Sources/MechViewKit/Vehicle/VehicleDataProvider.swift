@@ -31,12 +31,18 @@ public enum VehicleLookupError: Error, Equatable, LocalizedError {
     case http(Int)
     case unreadableReply
 
+    /// Plain words for the reason, then the next step. Never contains a URL, a status code or the VIN.
     public var errorDescription: String? {
+        let reason: String
         switch self {
-        case .offline: "NHTSA could not be reached (offline)."
-        case .timedOut: "NHTSA took too long to answer."
-        case .http(let status): "NHTSA answered with an error (HTTP \(status))."
-        case .unreadableReply: "NHTSA's reply could not be read."
+        case .offline: reason = "No internet connection"
+        case .timedOut: reason = "NHTSA didn't respond in time"
+        case .http: reason = "NHTSA is unavailable"
+        case .unreadableReply: reason = "Couldn't read NHTSA's reply"
         }
+        return "\(reason). \(Self.nextStep)"
     }
+
+    /// What to do about any NHTSA failure.
+    public static let nextStep = "Check your connection and try again, or check nhtsa.gov/recalls."
 }

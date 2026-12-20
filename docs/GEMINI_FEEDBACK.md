@@ -536,3 +536,73 @@ Review of [2026-12-19-m2-vehicle-slice1.md](file:///Users/delonsampaio/Desktop/V
 - **Ephemeral NHTSA `URLSession` & ATS** (Task 5 L64): `URLSessionConfiguration.default` caches full VIN URLs in SQLite `Cache.db` and leaves `timeoutIntervalForResource` at 7 days (Apple docs); use `.ephemeral` with 15 s request / 30 s resource timeouts. Default ATS permits modern HTTPS without `Info.plist` entries (NHTSA iOS TLS compliance is **unverified** in docs; Task 7's live run confirms it).
 - **Backward compatibility & M2 seams** (Task 2 L47): The slice is well-scoped without over-building; no `switch` over `RunFile` exists in reviewed files outside [RunState.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Models/RunState.swift#L100), and `RunState.schemaVersion` stays `1`. Add `schemaVersion: Int = 1` and `.iso8601` dates to `VehicleRecord` ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L228)) for M2 PDF/camera-scan/history and M3 sync. Confirm Plan L18's strict `errorCodes == ["0"]` rule is intended over Design L29's informational-code allowance.
 - **Input/edit test gaps** (Task 1 L39; Task 5 L66): Strip whitespace/Unicode dashes *before* clamping `VIN` to 64 chars; test lowercase `"x"` check digit, editing `vinText` after decode (including `SuggestedVIN` `*`/`!` placeholders, **unverified** in vPIC docs), and `TextField` cursor stability under live normalization (**unverified** in Apple docs).
+## UX and copy review — Prompt 11 (VS Code Gemini, Neon, 2026-12-19)
+
+## Must Fix (Confusing, Misleading, or Broken UX)
+
+1. **Wrong alert title on list-load failure** — [HomeView.swift:48-52](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/HomeView.swift#L48-L52), [RunViewModels.swift:154](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L154)
+   Sharing `errorMessage` displays `"Couldn't load your inspections."` inside an alert titled `"Can't use that video"`, with no next step.
+   *Replace:* Use a neutral alert title (`"Couldn't complete that"`) and message `"Couldn't load your inspections. Close and reopen MechView to try again."`
+
+2. **App sounds like it diagnoses the car** — [RunViewModels.swift:345-346,372](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L345-L372), `FailedRun…-failed.png`, `PartialRun…-partial.png`
+   `"Find defects"` and `"Analyze video"` imply the AI is diagnosing the vehicle rather than scribing the mechanic's walkaround.
+   *Replace:* `"Analyze video"` → `"Write up notes"` (`"Writing up your notes…"`), `"Find defects"` → `"Place arrows"` (`"Placing arrows on photos…"`), `"Draw callouts"` → `"Finish photos"` (`"Finishing photos…"`).
+
+3. **Customer-facing recall lines risk false reassurance or confusion** — [VehicleViewModel.swift:125-126,138-139,182-187](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleViewModel.swift#L125-L187)
+   - `"NHTSA lists no recalls for…"` leads with `"no recalls"`, easy for a customer to skim as "this car is clear"; it also uses UK `"recognise"`/`"unrecognised"` while the app uses US `"Analyze"`.
+   - `"\(count) model-level recalls listed"` uses jargon (`model-level`) and omits that the recalls aren't VIN-confirmed.
+   - `"for this model year"` omits the model name.
+   *Replace:*
+   - Card (no match): `"No model recalls matched — check the VIN at nhtsa.gov/recalls to be sure."`
+   - Sheet (no match): `"No recalls matched for \(name). NHTSA returns empty both when a model has no recalls and when it doesn't recognize the name — check the VIN at nhtsa.gov/recalls."`
+   - Card (found): `"\(count) recall(s) listed for this model (not VIN-confirmed)"`
+   - Sheet (found): `"Recalls for this year and model — not confirmed for this specific VIN. Check the VIN at nhtsa.gov/recalls."`
+
+4. **Developer jargon and dead-end errors** — [GeminiError.swift:22-46](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Gemini/GeminiError.swift#L22-L46), [NHTSAVehicleProvider.swift:208-215](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Vehicle/NHTSAVehicleProvider.swift#L208-L215), `FailedRun…-failed.png`, `MissingKey…-key-banner.png`
+   `HTTP 401/403`, `HTTP 429 after retries`, `AI Studio`, `rate-limiting this key`, `MAX_TOKENS`, `lower thinking level`, `Secrets.xcconfig`, `timeout`, and `HTTP \(status)` are unreadable to a mechanic; `.http`, `.fileFailed`, `.malformedResponse`, `.timedOut`, [ReportView.swift:25-31](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L25-L31), and [ProcessingView.swift:25-27](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ProcessingView.swift#L25-L27) give no next step.
+   *Replace:*
+   - `.missingKey`: `"MechView isn't set up to process videos yet. Contact your shop admin or app support."` (For M1 dev builds, keep the technical detail in a secondary note if needed.)
+   - `.unauthorized`: `"Couldn't connect to the report service. Contact support or try again later."`
+   - `.quotaExhausted`: `"The report service is busy right now. Wait a minute and try again."`
+   - `.http` / `.fileUnavailable` / `.malformedResponse`: `"Couldn't finish the report right now. Check your connection and try again."`
+   - `.fileFailed`: `"That video couldn't be processed. Try again or pick a different video."`
+   - `.timedOut`: `"The connection timed out. Check your internet and try again."`
+   - `.blocked`: `"Couldn't build a report from this video. Try again or record a shorter walkaround."`
+   - NHTSA `reason`: `"no internet"` / `"NHTSA didn't respond in time"` / `"NHTSA is unavailable"` / `"couldn't read NHTSA's reply"`; pair with `"Check your connection and try again, or check nhtsa.gov/recalls."`
+   - Report/Processing load errors: `"Couldn't open this report/inspection. Go back and try again."`
+
+5. **Contradictory empty states & alarmist partial-run header**
+   - `MissingKey…-key-banner.png`, [HomeView.swift:30-35](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/HomeView.swift#L30-L35): Says `"Pick a walkaround video to make a report."` while `"New inspection"` is disabled. *Replace when `!canImport`:* `"Fix the setup issue above to start an inspection."`
+   - `PartialRun…-partial.png`, [RunViewModels.swift:349,364](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L349-L364): Red `"Something went wrong"` + duplicate `"Some arrows couldn't be placed."` / `"Some callouts couldn't be drawn. Tap Retry to try again."` *Replace:* Header `"Report ready (some arrows missing)"`; body `"You can open the report now, or try again to place the missing arrows."`
+   - `EmptyReport…-empty.png`, [RunViewModels.swift:582](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L582): `"No issues were reported in this inspection."` sounds like a clean bill of health even if audio failed. *Replace:* `"No findings were recorded from this video. If you spoke findings, try a clearer recording."`
+
+6. **Vehicle sheet order buries `"Do Not Drive"` and hides `"Park Outside"`** — `VehicleSheet…-vehicle-card.png`, `VehicleSheet…-vehicle-recalls.png`, [VehicleSheet.swift:99-112,268-308,413-416](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L99-L112)
+   The VIN field, `"Look up"` button, and 6-row vehicle card (which repeats the VIN) push the red `"Do Not Drive"` recall to the bottom edge; `"NHTSA advises parking outside"` is hidden inside the collapsed disclosure.
+   *Fix (layout/ordering):* Compact the decoded card (`"2011 BMW X3"` header + `Trim`/`Engine` below; omit duplicate `VIN` when it matches the field), place `Recalls` higher or tighten vertical spacing, and show a `"Park Outside"` badge next to `"Do Not Drive"` in the collapsed row header.
+
+---
+
+## Suggestions (Plain Language, Consistency, Accessibility & Layout)
+
+- **Remove remaining tech jargon:**
+  - [VehicleSheet.swift:69](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L69): `"decoded vehicle and its model-level recalls"` → `"vehicle details and recalls for this model."`
+  - [VehicleSheet.swift:108](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L108): `"Vehicle data: NHTSA vPIC. Recalls: NHTSA."` → `"Vehicle details and recalls from NHTSA (nhtsa.gov)."`
+  - [VehicleSheet.swift:272,277](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L272-L277), [VehicleViewModel.swift:156](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleViewModel.swift#L156): `"Decoded vehicle"` / `"Unverified decode"` / `"These values…"` → `"Vehicle details"` / `"Unconfirmed vehicle"` / `"NHTSA couldn't confirm this VIN — check these details against the car."`
+  - [VehicleViewModel.swift:105](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleViewModel.swift#L105): `"check digit doesn't match"` → `"This VIN may have a typo. Double-check it, or look it up anyway."`
+  - [HomeView.swift:65](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/HomeView.swift#L65): `"Gemini quota"` → `"daily service limit"`.
+  - [RunViewModels.swift:368](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L368): `"Keep MechView open while it uploads."` stays on screen after upload; change to `"Keep MechView open until the report is ready."`
+  - [RunViewModels.swift:592-593](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RunViewModels.swift#L592-L593): `"1 finding couldn't be read…"` → `"1 note from the video couldn't be included. Review the video to be sure nothing was missed."`
+  - [ReportView.swift:143,198](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L143-L198): `"No arrow for this finding"` → `"Photo shown without an arrow."`; `"Frame showing…"` → `"Photo of…"`.
+  - [VehicleSheet.swift:67](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L67): `"Saved. Not looked up yet."` → `"VIN saved. Tap below to look up vehicle details."`
+
+- **Consistency:** Standardize on `"Try again"` (replacing `"Retry"` buttons at [ProcessingView.swift:69](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ProcessingView.swift#L69), [VehicleSheet.swift:240](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L240)), `"arrows"` (not `"callouts"`), `"Unconfirmed vehicle"` (not `"Unverified vehicle"`/`"Unverified decode"`), contractions (`"couldn't"`), and `"Recalls not checked yet"` vs `"Recalls couldn't be checked"` ([VehicleViewModel.swift:119,128](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleViewModel.swift#L119-L128)). Severity labels (`Urgent`/`Monitor`/`Good`) are already consistent.
+
+- **Accessibility & Contrast:**
+  - *Good:* Severity fills and the `"Do Not Drive"` badge show strong visual contrast (`Report…-report-top.png`, `VehicleSheet…-vehicle-card.png`, [SeverityStyle.swift:53-78](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/SeverityStyle.swift#L53-L78)); VINs are spelled out for VoiceOver.
+  - *Issues:* [ProcessingView.swift:93-100](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ProcessingView.swift#L93-L100) step icons lack explicit status labels (`done`/`in progress`/`failed`) for VoiceOver *(unverified)*; empty `accessibilityValue` on [VehicleSheet.swift:144](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L144) may suppress the placeholder *(unverified)*; [ReportView.swift:112-126](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L112-L126) (`CountsHeader`), [ReportView.swift:166-176](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L166-L176) (`band`), and [HomeView.swift:152-166](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/HomeView.swift#L152-L166) (`RunRowView`) are horizontal `HStack`s that risk crowding/truncation at Accessibility Dynamic Type sizes *(unverified)*; [VehicleSheet.swift:277](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L277) lacks `.fixedSize(horizontal: false, vertical: true)`.
+
+- **Layout (from screenshots):**
+  - `Report…-report-top.png` ([ReportView.swift:190](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L190)): Uncapped portrait `.scaledToFit()` photo takes ~70% of the screen, pushing the card header and next finding off-screen; cap max height.
+  - `EmptyReport…-empty.png` ([ReportView.swift:42,104](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L42)): Uses `24pt` padding vs `16pt` on loaded reports, making the Vehicle card visibly narrower.
+  - `VehicleSheet…-vehicle-recalls.png`: The bright blue `"Look up"` button bleeds behind the translucent `"Vehicle"` nav bar when scrolled, reducing header contrast; also ensure `minHeight: 44` on [VehicleSheet.swift:24-28,194-208,377-390](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L194-L208) buttons *(HIG 44pt target: unverified)*.
+  - [PlaygroundView.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/PlaygroundView.swift): Appropriately hidden dev tool; no copy changes needed.

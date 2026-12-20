@@ -497,7 +497,7 @@ private func finding() -> Finding {
         let model = rig.model(client: ModelListClient(result: .failure(.unauthorized)))
         #expect(model.canListModels)
         await model.listModels()
-        #expect(model.modelListError == GeminiError.unauthorized.errorDescription)
+        #expect(model.modelListError == GeminiError.unauthorized.technicalDescription)
         #expect(model.models.isEmpty)
         #expect(!model.isListingModels)
 

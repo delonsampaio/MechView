@@ -423,7 +423,7 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
         await #expect(throws: GeminiError.blocked("SAFETY")) {
             try await client.generate(model: "m", body: Data("{}".utf8))
         }
-        let text = GeminiError.blocked("SAFETY").errorDescription ?? ""
+        let text = GeminiError.blocked("SAFETY").technicalDescription
         #expect(text.contains("SAFETY"))
         #expect(!text.contains("secret"))
     }
@@ -438,7 +438,7 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
             await #expect(throws: GeminiError.blocked(reason)) {
                 try await client.generate(model: "m", body: Data("{}".utf8))
             }
-            let text = GeminiError.blocked(reason).errorDescription ?? ""
+            let text = GeminiError.blocked(reason).technicalDescription
             #expect(text.contains(reason))
             #expect(!text.contains("private reasoning"))
         }
@@ -587,6 +587,10 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
             #expect(!message.contains("SECRET"))
             #expect(message.contains("alt=json"))
             #expect(!(error.errorDescription ?? "").contains(testKey))
+            // The technical text is the one that carries the service's message, so it must stay key-free too.
+            #expect(error.technicalDescription.contains("alt=json"))
+            #expect(!error.technicalDescription.contains(testKey))
+            #expect(!error.technicalDescription.contains("SECRET"))
         }
     }
 
@@ -633,7 +637,33 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
             let text = error.errorDescription ?? ""
             #expect(!text.isEmpty)
             #expect(!text.contains(testKey))
+            #expect(!(error.technicalDescription).contains(testKey))
+            // Plain words for a mechanic: no status codes, no API jargon.
+            for jargon in ["HTTP", "MAX_TOKENS", "AI Studio", "thinking level", "429", "401", "403", "boom", "File gone"] {
+                #expect(!text.contains(jargon), "\(error): \(text)")
+            }
         }
+        #expect(GeminiError.missingKey.errorDescription
+            == "MechView isn't set up to create reports yet. Add the Gemini API key in Secrets.xcconfig and rebuild.")
+        #expect(GeminiError.unauthorized.errorDescription
+            == "Couldn't connect to the report service. Try again later. Check the Gemini API key in Secrets.xcconfig.")
+        #expect(GeminiError.quotaExhausted.errorDescription
+            == "The report service is busy right now. Wait a minute and try again.")
+        let couldntFinish = "Couldn't finish the report right now. Check your connection and try again."
+        #expect(GeminiError.http(500, "boom").errorDescription == couldntFinish)
+        #expect(GeminiError.http(502, "").errorDescription == couldntFinish)
+        #expect(GeminiError.fileUnavailable(403, "File gone").errorDescription == couldntFinish)
+        #expect(GeminiError.malformedResponse.errorDescription == couldntFinish)
+        #expect(GeminiError.fileFailed("files/abc").errorDescription
+            == "That video couldn't be processed. Try again or pick a different video.")
+        #expect(GeminiError.timedOut.errorDescription == "The connection timed out. Check your internet and try again.")
+        let blocked = "Couldn't build a report from this video. Try again or record a shorter walkaround."
+        #expect(GeminiError.blocked("SAFETY").errorDescription == blocked)
+        #expect(GeminiError.blocked("MAX_TOKENS").errorDescription == blocked)
+        // The Playground's raw logs keep the technical detail.
+        #expect(GeminiError.http(500, "boom").technicalDescription == "Gemini returned HTTP 500: boom")
+        #expect(GeminiError.unauthorized.technicalDescription.contains("HTTP 401/403"))
+        #expect(GeminiError.blocked("MAX_TOKENS").technicalDescription.contains("MAX_TOKENS"))
         #expect(String(describing: APIKeyAuthorizer(apiKey: testKey)) == "APIKeyAuthorizer(***)")
     }
 }

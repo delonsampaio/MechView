@@ -255,10 +255,17 @@ private func body(_ overrides: [String: String] = [:]) -> Data {
 }
 
 @Test func lookupErrorsHaveFriendlyDescriptionsWithoutURLs() {
-    for error in [VehicleLookupError.offline, .timedOut, .http(503), .unreadableReply] {
-        let text = error.errorDescription ?? ""
-        #expect(!text.isEmpty)
-        #expect(!text.contains("http"))
+    let next = "Check your connection and try again, or check nhtsa.gov/recalls."
+    let expected: [(VehicleLookupError, String)] = [
+        (.offline, "No internet connection. \(next)"),
+        (.timedOut, "NHTSA didn't respond in time. \(next)"),
+        (.http(503), "NHTSA is unavailable. \(next)"),
+        (.unreadableReply, "Couldn't read NHTSA's reply. \(next)"),
+    ]
+    for (error, text) in expected {
+        #expect(error.errorDescription == text)
+        #expect(!text.lowercased().contains("http"))
+        #expect(!text.contains("503"))
     }
 }
 
@@ -449,7 +456,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     let catalogNames = ["X3 A", "X3 B", "X3 C"]
     // Nothing found before the failure: the lookup is incomplete, so "not checked" (Retry), not "no match".
     let (p, transport) = provider([empty400, .response(200, catalog(catalogNames)), empty400, .failure(.timedOut)])
-    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "timeout"))
+    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA didn't respond in time"))
     #expect(await transport.urls.count == 4)
 
     // Found before the failure: what was found is offered.
@@ -462,7 +469,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 
     // A failing fold-equal try is "not checked" too.
     let (p3, _) = provider([empty400, .response(200, catalog(["X-3"])), .failure(.notConnectedToInternet)])
-    #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "offline"))
+    #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "no internet"))
 }
 
 @Test func plusAndSpacesInNamesArePercentEncoded() async throws {
@@ -529,23 +536,23 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     #expect(lookup2.queriedModel == "X3")
 
     let (p3, _) = provider([.failure(.notConnectedToInternet)])
-    #expect(try await p3.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "offline"))
+    #expect(try await p3.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "no internet"))
 }
 
 @Test func offlineOnTheDirectCallIsNotCheckedWithNoCatalogRequest() async throws {
     let (p, transport) = provider([.failure(.notConnectedToInternet)])
     let lookup = try await p.recalls(for: vehicle())
-    #expect(lookup.status == .notChecked(reason: "offline"))
+    #expect(lookup.status == .notChecked(reason: "no internet"))
     #expect(lookup.recalls.isEmpty)
     #expect(await transport.urls.count == 1)
 
     let (p2, transport2) = provider([.failure(.timedOut)])
-    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "timeout"))
+    #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA didn't respond in time"))
     #expect(await transport2.urls.count == 1)
 
     for status in [404, 429, 500, 503] {
         let (p3, transport3) = provider([.response(status, Data())])
-        #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA unavailable (HTTP \(status))"))
+        #expect(try await p3.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA is unavailable"))
         #expect(await transport3.urls.count == 1)
     }
 }
@@ -554,7 +561,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     let html = Data("<html><body>502 Bad Gateway</body></html>".utf8)
     for step in [Step.response(200, html), .response(400, html), .response(400, Data(#"{"message":"bad request"}"#.utf8))] {
         let (p, transport) = provider([step])
-        #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+        #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "couldn't read NHTSA's reply"))
         #expect(await transport.urls.count == 1)
     }
 }
@@ -684,12 +691,12 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         // Never silently dropped into a false zero or a blank recall: on the direct call, an override, and a probe.
         let (p, _) = provider([.response(200, Data(text.utf8))])
         let lookup = try await p.recalls(for: vehicle())
-        #expect(lookup.status == .notChecked(reason: "NHTSA reply unreadable"), "\(text)")
+        #expect(lookup.status == .notChecked(reason: "couldn't read NHTSA's reply"), "\(text)")
         #expect(lookup.recalls.isEmpty)
         let (p1, _) = provider([.response(200, Data(text.utf8))])
-        #expect(try await p1.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "NHTSA reply unreadable"))
+        #expect(try await p1.recalls(for: vehicle(), modelOverride: "X3").status == .notChecked(reason: "couldn't read NHTSA's reply"))
         let (p2, _) = provider([empty400, .response(200, catalog(["X3 A"])), .response(200, Data(text.utf8))])
-        #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+        #expect(try await p2.recalls(for: vehicle()).status == .notChecked(reason: "couldn't read NHTSA's reply"))
     }
     // The real reply still decodes.
     let (p, _) = provider([.response(200, fixture("recalls-bmw-x3-2011.json"))])
@@ -702,7 +709,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
         .replacingOccurrences(of: #""Count":\s*1"#, with: #""Count":7"#, options: .regularExpression)
     #expect(one.contains(#""Count":7"#))
     let (p, transport) = provider([.response(200, Data(one.utf8))])
-    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"))
+    #expect(try await p.recalls(for: vehicle()).status == .notChecked(reason: "couldn't read NHTSA's reply"))
     #expect(await transport.urls.count == 1)
 
     // A count that matches is fine.
@@ -722,7 +729,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
     // "not checked"; as a catalog reply after a clean empty direct call it is "no match" with no probes.
     for bad in [#"{"Count":3,"count":3,"results":[]}"#, #"{"Count":0,"count":0}"#] {
         let (pRecalls, tRecalls) = provider([.response(400, Data(bad.utf8))])
-        #expect(try await pRecalls.recalls(for: vehicle()).status == .notChecked(reason: "NHTSA reply unreadable"), "\(bad)")
+        #expect(try await pRecalls.recalls(for: vehicle()).status == .notChecked(reason: "couldn't read NHTSA's reply"), "\(bad)")
         #expect(await tRecalls.urls.count == 1)
         let (pCatalog, tCatalog) = provider([empty400, .response(400, Data(bad.utf8))])
         #expect(try await pCatalog.recalls(for: vehicle()).status == .noMatch, "\(bad)")
@@ -757,7 +764,7 @@ private func isNotChecked(_ status: RecallLookup.Status) -> Bool {
 
     // Offline is "not checked"; missing fields send nothing.
     let (p3, _) = provider([.failure(.notConnectedToInternet)])
-    #expect(try await p3.recallsUnderDecodedName(for: vehicle()).status == .notChecked(reason: "offline"))
+    #expect(try await p3.recallsUnderDecodedName(for: vehicle()).status == .notChecked(reason: "no internet"))
     let (p4, transport4) = provider([])
     #expect(isNotChecked(try await p4.recallsUnderDecodedName(for: vehicle(model: "  ")).status))
     #expect(await transport4.urls.isEmpty)

@@ -363,7 +363,7 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(state.failedStage == .pass1Done)
         let message = try #require(state.failureMessage).lowercased()
         #expect(message.contains("wait"))
-        #expect(message.contains("limit"))
+        #expect(message.contains("busy"))
         // The upload survived, so a retry only repeats Pass 1.
         #expect(state.upload?.isActive == true)
     }
@@ -377,7 +377,7 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         let failed = try await f.state()
         #expect(failed.stage == .failed)
         #expect(failed.failedStage == .pass1Done)
-        #expect(failed.failureMessage?.contains("403") == true)
+        #expect(failed.failureMessage == "Couldn't finish the report right now. Check your connection and try again.")
         #expect(failed.upload == nil)
 
         await f.script.set(pass1Error: nil)
@@ -544,6 +544,21 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(f.exists(.report(1)))
         #expect(try await pipeline.report(for: f.run).findings.isEmpty)
         #expect(await f.annotator.calls.isEmpty)
+    }
+
+    @Test func unexpectedErrorsGetAPlainStepMessageWithANextStep() {
+        struct Odd: Error {}
+        let expected: [(RunStage, String)] = [
+            (.compressed, "Preparing the video failed. Try again."),
+            (.uploading, "Uploading the video failed. Try again."),
+            (.pass1Done, "Reading the findings failed. Try again."),
+            (.pass2Done, "Locating parts failed. Try again."),
+            (.uploaded, "Building the report failed. Try again."),
+        ]
+        for (stage, text) in expected {
+            #expect(ReportPipeline.message(for: Odd(), stage: stage) == text)
+            #expect(!text.lowercased().contains("defect"))
+        }
     }
 
     @Test func findingWithPass2ErrorStillReportedWithoutArrowThenRetries() async throws {
