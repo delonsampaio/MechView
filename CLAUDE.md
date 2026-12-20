@@ -55,6 +55,7 @@ Never write Swift or create the Xcode project before Gate 4. Commit only when th
 - Simulator: `iPhone 17 Pro iOS 27`, id `3C7D4B7A-F035-4AD7-89FF-B08256AF2516`. Always use the id; the plain name `iPhone 17 Pro` resolves to an iOS 26.5 simulator.
 - Build: `xcodebuild build -project MechView.xcodeproj -scheme MechView -destination 'id=3C7D4B7A-F035-4AD7-89FF-B08256AF2516'`
 - Test: same with `test` and `-parallel-testing-worker-count 2`. Package only: `swift test --package-path MechViewKit`.
+- Test batch hygiene (a hung run is a known failure mode): before every `xcodebuild test`, check `ps aux | grep -E "xcodebuild|swift-test|XCTRunner"` is empty, then run `xcrun simctl shutdown all`; one test run at a time, never overlapping an `xcodebuild`/`swift test`. If a run shows ~0% CPU and no new output for 10 minutes, kill it (and its XCTRunner), shut the simulator down and rerun once; if it hangs again run only the failing group. Never commit Xcode's re-saves of `MechView.xcodeproj/project.pbxproj`.
 - Key: copy `Secrets.example.xcconfig` to `Secrets.xcconfig` (gitignored). `Config/Base.xcconfig` includes it optionally; `Config/Info.plist` exposes `GEMINI_API_KEY`. Without the file the key is an empty string.
 
 ## Working style
