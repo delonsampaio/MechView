@@ -13,12 +13,16 @@ public struct RecognizedItem: Sendable, Equatable {
     /// Reading order of the text observation, so the extractor can look at the previous line. Alternative top
     /// candidates of one observation share an index. `nil` means the order is unknown.
     public let lineIndex: Int?
+    /// Position of this reading among the observation's top candidates: 0 = the reader's best reading, 1 and 2 =
+    /// lower-confidence alternatives. Barcodes are always 0.
+    public let alternativeRank: Int
 
-    public init(kind: Kind, text: String, confidence: Float?, lineIndex: Int?) {
+    public init(kind: Kind, text: String, confidence: Float?, lineIndex: Int?, alternativeRank: Int = 0) {
         self.kind = kind
         self.text = text
         self.confidence = confidence
         self.lineIndex = lineIndex
+        self.alternativeRank = alternativeRank
     }
 }
 
@@ -28,6 +32,9 @@ public struct VINCandidate: Sendable, Equatable, Identifiable {
     public enum Tier: Int, Sendable, Comparable {
         case barcodeValid = 0
         case textValid
+        /// Valid only after O->0, I->1, Q->0 mapping, OR valid only from a lower-confidence reading (an OCR
+        /// alternative whose line's best reading failed, or a multi-token join away from the word VIN). Both
+        /// carry "Verify characters".
         case textValidAfterOIQMapping
         case textValidAfterOneSwap
         case checksumMismatchNearVIN
@@ -48,7 +55,8 @@ public struct VINCandidate: Sendable, Equatable, Identifiable {
 
     public var id: String { vin }
 
-    /// "Verify characters": valid only after O/I/Q mapping or one legal-character swap.
+    /// "Verify characters": valid only after O/I/Q mapping, only from a lower-confidence reading, or after one
+    /// legal-character swap.
     public var needsVerification: Bool {
         tier == .textValidAfterOIQMapping || tier == .textValidAfterOneSwap
     }

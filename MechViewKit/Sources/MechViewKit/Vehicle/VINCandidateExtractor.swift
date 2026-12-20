@@ -14,7 +14,20 @@ public enum VINCandidateExtractor {
             item.kind == .text && tokens.contains(vinWord) ? item.lineIndex : nil
         })
 
+        // A line's best reading (alternativeRank 0) that already validates makes its alternatives redundant.
+        let topValidLines = Set(zip(items, tokenised).compactMap { item, tokens -> Int? in
+            guard item.kind == .text, item.alternativeRank == 0, let line = item.lineIndex else { return nil }
+            let validates = textStrings(from: tokens).contains { part in
+                let mapped = mapOIQ(part.string)
+                return !isDegenerate(mapped) && VIN(mapped).check == .valid
+            }
+            return validates ? line : nil
+        })
+
         var found: [VINCandidate] = []
+        // Set by reads that are certain enough to hide guesses: barcodes, exact single-token or VIN-cued reads,
+        // and genuine O/I/Q-mapped reads. "Uncertain valid" tier-3 rows do not set it.
+        var hasSuppressingRead = false
         // O/I/Q-mapped strings that still fail the checksum; tried with one swap only if nothing better validates.
         var swapPending: [(mapped: String, confidence: Float?)] = []
         // Checksum-mismatch rows near the word VIN, gated exactly like swaps.
@@ -27,23 +40,36 @@ public enum VINCandidateExtractor {
                 for token in tokens {
                     if let vin = seventeen(from: token), !isDegenerate(vin), VIN(vin).check == .valid {
                         found.append(VINCandidate(vin: vin, tier: .barcodeValid, source: source, confidence: item.confidence))
+                        hasSuppressingRead = true
                     }
                 }
             case .text:
                 let nearVINWord = tokens.contains(vinWord) || item.lineIndex.map {
                     vinWordLines.contains($0) || vinWordLines.contains($0 - 1)
                 } == true
-                for raw in textStrings(from: tokens) {
+                let isAlternative = item.alternativeRank > 0
+                // A lower-confidence alternative of a line whose best reading validated adds nothing.
+                if isAlternative, let line = item.lineIndex, topValidLines.contains(line) { continue }
+                for part in textStrings(from: tokens) {
+                    let raw = part.string
                     let mapped = mapOIQ(raw)
                     // 17 zeros or ones pass the check digit; a single repeated character is never a real VIN.
                     guard !isDegenerate(mapped) else { continue }
+                    // Valid only from a lower-confidence reading: an alternative whose line's best reading failed
+                    // (about 1 in 11 wrong readings passes the check digit), or a join of separate fields away
+                    // from the word VIN (door-jamb stickers are full of numeric fields). Shown as tier 3 with
+                    // "Verify characters", and never hides swaps or mismatch rows.
+                    let uncertain = isAlternative || (part.isJoin && !nearVINWord)
                     if VIN(raw).check == .valid {
-                        found.append(VINCandidate(vin: raw, tier: .textValid, source: source, confidence: item.confidence))
+                        found.append(VINCandidate(vin: raw, tier: uncertain ? .textValidAfterOIQMapping : .textValid,
+                                                  source: source, confidence: item.confidence))
+                        if !uncertain { hasSuppressingRead = true }
                         continue
                     }
                     let mappedCheck = VIN(mapped).check
                     if mappedCheck == .valid {
                         found.append(VINCandidate(vin: mapped, tier: .textValidAfterOIQMapping, source: source, confidence: item.confidence))
+                        if !uncertain { hasSuppressingRead = true }
                         continue
                     }
                     guard mappedCheck == .checksumMismatch else { continue }
@@ -56,9 +82,9 @@ public enum VINCandidateExtractor {
         }
 
         // Gating across the whole batch: a legal-character swap or a checksum-mismatch row is a guess, so it is
-        // offered only when no unmodified or O/I/Q-mapped read validates anywhere in this batch (topCandidates(3)
-        // alternatives would otherwise add bogus rows next to an exact read).
-        if !found.contains(where: { $0.tier <= .textValidAfterOIQMapping }) {
+        // offered only when no certain read (barcode, exact text, genuine O/I/Q-mapped) validates anywhere in this
+        // batch (topCandidates(3) alternatives would otherwise add bogus rows next to an exact read).
+        if !hasSuppressingRead {
             for pending in swapPending {
                 for vin in oneSwapRepairs(of: pending.mapped) where !isDegenerate(vin) {
                     found.append(VINCandidate(vin: vin, tier: .textValidAfterOneSwap, source: source, confidence: pending.confidence))
@@ -159,9 +185,9 @@ public enum VINCandidateExtractor {
     }
 
     /// Single 17-character tokens plus runs of two or more consecutive tokens on the line whose join is EXACTLY
-    /// 17 characters. The word VIN and non-ASCII tokens break a run.
-    private static func textStrings(from tokens: [String]) -> [String] {
-        var result = tokens.compactMap(seventeen(from:))
+    /// 17 characters (flagged `isJoin`). The word VIN and non-ASCII tokens break a run.
+    private static func textStrings(from tokens: [String]) -> [(string: String, isJoin: Bool)] {
+        var result = tokens.compactMap(seventeen(from:)).map { (string: $0, isJoin: false) }
         for start in tokens.indices {
             var joined = ""
             for index in start..<tokens.count {
@@ -169,7 +195,7 @@ public enum VINCandidateExtractor {
                 guard token != vinWord, isASCIIAlphanumeric(token) else { break }
                 joined += token
                 if joined.count >= 17 {
-                    if joined.count == 17, index > start { result.append(joined) }
+                    if joined.count == 17, index > start { result.append((joined, true)) }
                     break
                 }
             }

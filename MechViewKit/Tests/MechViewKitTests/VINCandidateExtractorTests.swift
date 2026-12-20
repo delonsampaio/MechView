@@ -6,8 +6,8 @@ struct VINCandidateExtractorTests {
     private let honda = "1HGCM82633A004352"
     private let mercedes = "1M8GDM9AXKP000007"
 
-    private func text(_ string: String, line: Int? = 0, confidence: Float? = 0.9) -> RecognizedItem {
-        RecognizedItem(kind: .text, text: string, confidence: confidence, lineIndex: line)
+    private func text(_ string: String, line: Int? = 0, confidence: Float? = 0.9, rank: Int = 0) -> RecognizedItem {
+        RecognizedItem(kind: .text, text: string, confidence: confidence, lineIndex: line, alternativeRank: rank)
     }
 
     private func barcode(_ string: String) -> RecognizedItem {
@@ -105,9 +105,14 @@ struct VINCandidateExtractorTests {
     }
 
     @Test func adjacentTokensJoinedToExactly17AreFound() {
-        let result = extract([text("1HGCM 82633 A004352")])
-        #expect(result.map(\.vin) == [honda])
-        #expect(result.first?.tier == .textValid)
+        // Fix round 2: a join is certain only on or right after a line with the word VIN; otherwise tier 3.
+        let cued = extract([text("VIN 1HGCM 82633 A004352")])
+        #expect(cued.map(\.vin) == [honda])
+        #expect(cued.first?.tier == .textValid)
+        let bare = extract([text("1HGCM 82633 A004352")])
+        #expect(bare.map(\.vin) == [honda])
+        #expect(bare.first?.tier == .textValidAfterOIQMapping)
+        #expect(bare.first?.needsVerification == true)
     }
 
     @Test func tokensJoiningToMoreThan17AreNotJoined() {
@@ -121,9 +126,11 @@ struct VINCandidateExtractorTests {
 
     @Test func spacesAndDashesAreStripped() {
         for input in ["1HGCM-82633-A004352", "1hgcm 8263\u{2013}3a004352", " 1HGCM\u{2014}82633\u{2014}A004352 "] {
-            let result = extract([text(input)])
+            // Dashes and spaces split tokens, so these are joins: certain only next to the word VIN (fix round 2).
+            let result = extract([text("VIN", line: 0), text(input, line: 1)])
             #expect(result.map(\.vin) == [honda], "\(input)")
             #expect(result.first?.tier == .textValid)
+            #expect(extract([text(input)]).first?.tier == .textValidAfterOIQMapping)
         }
     }
 
@@ -395,5 +402,106 @@ struct VINCandidateExtractorTests {
         #expect(VIN.normalise(long) == String(repeating: "AB", count: 40))
         #expect(VIN(long).value == String(VIN.normalise(long).prefix(64)))
         #expect(VIN.normalise(" 1hgcm\u{200B}-8263 3a004352\n") == honda)
+    }
+
+    // MARK: Fix round 2
+
+    /// "GVWR 1814? LB 000123" with ? set so the 17-character join passes the check digit: a word and number
+    /// fields from a door-jamb sticker that happen to validate.
+    private func stickerFieldsThatValidate() -> String {
+        for check in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "X"] {
+            let line = "GVWR 1814\(check) LB 000123"
+            if VIN(line).check == .valid { return line }
+        }
+        Issue.record("no check digit found")
+        return ""
+    }
+
+    @Test func degenerateSwapResultIsFiltered() {
+        let twos = String(repeating: "2", count: 17)
+        #expect(VIN(twos).check == .valid)                // proof: 17 twos pass the check digit
+        let misread = String(repeating: "2", count: 16) + "Z"
+        #expect(VIN(misread).check == .checksumMismatch)  // and the Z->2 swap would produce them
+        #expect(!extract([text(misread)], limit: 50).contains { $0.vin == twos })
+    }
+
+    @Test func validAlternativeOfAFailingTopReadingIsTier3AndDoesNotBlockSwaps() {
+        let top = text("1HGCMB2633A004352", line: 0, confidence: 0.8, rank: 0)       // fails; one swap -> honda
+        let alternative = text(mercedes, line: 0, confidence: 0.3, rank: 1)        // passes, but only as an alternative
+        let result = extract([top, alternative])
+        #expect(result.map(\.vin) == [mercedes, honda])
+        #expect(result.map(\.tier) == [.textValidAfterOIQMapping, .textValidAfterOneSwap])
+        #expect(result.allSatisfy { $0.needsVerification })
+        // An alternative with no line to compare against is uncertain too.
+        #expect(extract([text(mercedes, line: nil, rank: 2)]).map(\.tier) == [.textValidAfterOIQMapping])
+    }
+
+    @Test func alternativesAreIgnoredWhenTheTopReadingValidates() {
+        let result = extract([
+            text(honda, line: 0, confidence: 0.6, rank: 0),
+            text(mercedes, line: 0, confidence: 0.9, rank: 1),
+            text("1HGCMB2633A0042S2", line: 0, rank: 2),
+        ])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .textValid)
+        // A duplicate alternative of a validated top reading is just deduped.
+        #expect(extract([text(honda, rank: 0), text(honda, rank: 1)]).map(\.tier) == [.textValid])
+        // Each line's alternatives follow that line's own top reading (line 1's top validates after O/I/Q mapping).
+        let otherLine = extract([text(honda, line: 0), text("1HGCM82633AOO4352", line: 1, rank: 0), text(mercedes, line: 1, rank: 1)])
+        #expect(otherLine.map(\.vin) == [honda])
+    }
+
+    @Test func wordAndNumberJoinAwayFromVINIsTier3() {
+        let line = stickerFieldsThatValidate()
+        let away = extract([text("MFD BY EXAMPLE", line: 0), text(line, line: 1)])
+        #expect(away.map(\.vin) == [VIN.normalise(line)])
+        #expect(away.first?.tier == .textValidAfterOIQMapping)
+        #expect(away.first?.needsVerification == true)
+        // Two lines after VIN is still "away".
+        #expect(extract([text("VIN", line: 0), text(line, line: 2)]).first?.tier == .textValidAfterOIQMapping)
+    }
+
+    @Test func joinOnOrRightAfterAVINLineIsTextValid() {
+        let line = stickerFieldsThatValidate()
+        #expect(extract([text("VIN: " + line)]).map(\.tier) == [.textValid])
+        #expect(extract([text("VIN", line: 4), text(line, line: 5)]).map(\.tier) == [.textValid])
+        // VIN on another alternative of the same line counts as the same line.
+        #expect(extract([text("VIN", line: 7, rank: 1), text(line, line: 7, rank: 0)]).map(\.tier) == [.textValid])
+    }
+
+    @Test func uncertainValidDoesNotSuppressSwapsOrMismatchButRealOIQDoes() {
+        let line = stickerFieldsThatValidate()
+        let mismatch = "1HGCM826" + "4" + "3A004352"
+        // Uncertain join + a swap-repairable line: both shown.
+        let withSwap = extract([text(line, line: 0), text("1HGCMB2633A004352", line: 1)])
+        #expect(Set(withSwap.map(\.vin)) == [VIN.normalise(line), honda])
+        #expect(withSwap.first { $0.vin == honda }?.tier == .textValidAfterOneSwap)
+        // Uncertain alternative + a mismatch near VIN: the tier-5 row stays.
+        let withMismatch = extract([text("VIN", line: 0), text(mismatch, line: 1, rank: 0), text(mercedes, line: 1, rank: 1)])
+        #expect(withMismatch.map(\.vin) == [mercedes, mismatch])
+        #expect(withMismatch.map(\.tier) == [.textValidAfterOIQMapping, .checksumMismatchNearVIN])
+        // A genuine O/I/Q-mapped top reading still suppresses both.
+        let genuine = extract([text("1HGCM82633AOO4352", line: 0), text("1HGCMB2633A0042S2", line: 3), text("VIN " + mismatch, line: 5)])
+        #expect(genuine.map(\.vin) == [honda])
+        #expect(genuine.first?.tier == .textValidAfterOIQMapping)
+    }
+
+    @Test func mergeRanksUncertainTier3RowsBelowCertainOnesAndByConsensus() {
+        let line = stickerFieldsThatValidate()
+        let joinFrame = VINCandidateExtractor.candidates(from: [text(line)], source: .video(seconds: 1))
+        #expect(joinFrame.map(\.tier) == [.textValidAfterOIQMapping])
+        let altFrame = VINCandidateExtractor.candidates(
+            from: [text("1HGCMB2633A0O4352", rank: 0), text(honda, rank: 1)], source: .video(seconds: 2))
+        #expect(altFrame.first?.vin == honda)
+        #expect(altFrame.first?.tier == .textValidAfterOIQMapping)
+        let exactFrame = VINCandidateExtractor.candidates(from: [text(mercedes, confidence: 0.2)], source: .video(seconds: 3))
+        // Repeated uncertain rows never beat a single certain read; between tier-3 rows, more frames rank first.
+        let merged = VINCandidateExtractor.merge([joinFrame, joinFrame, joinFrame, altFrame, altFrame, exactFrame])
+        #expect(merged.map(\.vin) == [mercedes, VIN.normalise(line), honda])
+        #expect(merged.map(\.seenInFrames) == [1, 3, 2])
+        // The same VIN read with certainty in one frame and uncertainly in others becomes certain.
+        let upgraded = VINCandidateExtractor.merge([altFrame, VINCandidateExtractor.candidates(from: [text(honda)], source: .photo)])
+        #expect(upgraded.map(\.tier) == [.textValid])
+        #expect(upgraded.first?.seenInFrames == 2)
     }
 }
