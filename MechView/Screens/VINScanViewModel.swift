@@ -86,6 +86,8 @@ final class VINScanViewModel {
     @ObservationIgnored private let reader: any VINReading
     @ObservationIgnored private let videoFinder: any VideoVINFinding
     @ObservationIgnored private let camera: any CameraAccessChecking
+    /// Must be the run's `RunFile.original` video (full resolution, upright via its transform), never
+    /// `compressed.mp4`: the compressed copy is 720p and loses the small print on a VIN plate.
     @ObservationIgnored private let originalVideoURL: URL?
     @ObservationIgnored private let videoDurationSeconds: Double?
     /// The scan in flight. Owned here so it outlives the caller's task; only `cancel()`/`reset()` stop it.
@@ -96,6 +98,7 @@ final class VINScanViewModel {
     /// The camera prompt in flight, so two taps ask once.
     @ObservationIgnored private var cameraRequest: Task<Bool, Never>?
 
+    /// - Parameter originalVideoURL: the run's `RunFile.original` file, never `compressed.mp4`.
     init(
         reader: any VINReading, videoFinder: any VideoVINFinding, camera: any CameraAccessChecking,
         originalVideoURL: URL?, videoDurationSeconds: Double?
@@ -190,6 +193,7 @@ final class VINScanViewModel {
     /// `true` when the camera may be presented now. Asks the system once when the user was never asked;
     /// never asks when there is no camera or access is denied or restricted.
     func requestCameraIfNeeded() async -> Bool {
+        // A joining caller gets the same answer as the one who asked: granted AND now usable.
         if let cameraRequest { return await cameraRequest.value }
         cameraAccess = camera.current()
         switch cameraAccess {
@@ -199,12 +203,16 @@ final class VINScanViewModel {
             return false
         case .notDetermined:
             let camera = camera
-            let request = Task { await camera.requestAccess() }
+            let request = Task { @MainActor [weak self] in
+                let granted = await camera.requestAccess()
+                guard let self else { return false }
+                self.cameraAccess = camera.current()
+                return granted && self.cameraAccess == .available
+            }
             cameraRequest = request
-            let granted = await request.value
+            let usable = await request.value
             cameraRequest = nil
-            cameraAccess = camera.current()
-            return granted && cameraAccess == .available
+            return usable
         }
     }
 
@@ -300,9 +308,9 @@ final class VINScanViewModel {
     }
 
     /// A progress report counts only for the current search, and only while it is still searching (a report
-    /// queued behind the result never puts the sheet back to "searching").
+    /// queued behind the result never puts the sheet back to "searching"). Progress never steps backwards.
     private func report(done: Int, total: Int, generation mine: Int) {
-        guard mine == generation, case .searchingVideo = phase else { return }
+        guard mine == generation, case .searchingVideo(let current, _) = phase, done >= current else { return }
         phase = .searchingVideo(done: done, total: total)
     }
 

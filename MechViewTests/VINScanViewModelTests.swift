@@ -118,10 +118,13 @@ private final class FakeCamera: CameraAccessChecking, @unchecked Sendable {
     private var state: CameraAccess
     private var asks = 0
     let grants: Bool
+    /// The state after the prompt when it was granted (a profile could still block the camera).
+    let stateAfterGrant: CameraAccess
 
-    init(_ state: CameraAccess, grants: Bool = true) {
+    init(_ state: CameraAccess, grants: Bool = true, stateAfterGrant: CameraAccess = .available) {
         self.state = state
         self.grants = grants
+        self.stateAfterGrant = stateAfterGrant
     }
 
     var requestCount: Int { lock.withLock { asks } }
@@ -132,7 +135,7 @@ private final class FakeCamera: CameraAccessChecking, @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(20))
         return lock.withLock {
             asks += 1
-            state = grants ? .available : .denied
+            state = grants ? stateAfterGrant : .denied
             return grants
         }
     }
@@ -355,6 +358,28 @@ struct VINScanViewModelTests {
         #expect(model.phase == .results)
     }
 
+    @Test func progressNeverStepsBackwards() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let video = folder.url.appendingPathComponent("original.mov")
+        try Data(repeating: 1, count: 16).write(to: video)
+        let gate = ScanGate()
+        let finder = ScanFinder(reports: [(3, 5)], gate: gate)
+        let model = makeModel(finder: finder, video: video, duration: 5)
+        let task = Task { await model.findInVideo() }
+        await gate.waitForArrivals(1)
+        await waitUntil { model.phase == .searchingVideo(done: 3, total: 5) }
+        finder.progress?(2, 5)
+        finder.progress?(3, 5)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(model.phase == .searchingVideo(done: 3, total: 5))
+        finder.progress?(4, 5)
+        await waitUntil { model.phase == .searchingVideo(done: 4, total: 5) }
+        #expect(model.phase == .searchingVideo(done: 4, total: 5))
+        await gate.open()
+        await task.value
+    }
+
     @Test func aLateProgressOrResultAfterCancelChangesNothing() async throws {
         let folder = ScratchFolder()
         defer { folder.cleanUp() }
@@ -466,6 +491,17 @@ struct VINScanViewModelTests {
         #expect(await model.requestCameraIfNeeded())
         #expect(camera.requestCount == 1)
         #expect(model.cameraAccess == .available)
+    }
+
+    @Test func firstAndJoiningCallersAgreeWhenAGrantStillLeavesTheCameraUnusable() async {
+        let camera = FakeCamera(.notDetermined, grants: true, stateAfterGrant: .restricted)
+        let model = makeModel(camera: camera)
+        async let first = model.requestCameraIfNeeded()
+        async let second = model.requestCameraIfNeeded()
+        let answers = await [first, second]
+        #expect(answers == [false, false])
+        #expect(camera.requestCount == 1)
+        #expect(model.cameraAccess == .restricted)
     }
 
     @Test func aRefusedRequestReadsDenied() async {
