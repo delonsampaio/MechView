@@ -15,12 +15,17 @@ public struct VIN: Sendable, Equatable, Codable {
     /// Normalises in this order: strip invisible format characters, whitespace and every kind of dash, uppercase,
     /// THEN clamp to 64 characters (stripping before clamping, so padding cannot push real characters out).
     public init(_ raw: String) {
+        self.value = String(Self.normalise(raw).prefix(Self.maxStoredLength))
+    }
+
+    /// The same stripping and uppercasing as `init`, WITHOUT the 64-character clamp (for scanning long payloads).
+    public static func normalise(_ raw: String) -> String {
         // Scalar level first: ZWJ/ZWNJ and the like fuse with the letter before them into one Character, so a
         // Character filter alone would keep them.
         var visible = String.UnicodeScalarView()
-        visible.append(contentsOf: raw.unicodeScalars.filter { !Self.invisibles.contains($0) })
-        let stripped = String(visible).filter { !$0.isWhitespace && !Self.isDash($0) }
-        self.value = String(stripped.uppercased().prefix(Self.maxStoredLength))
+        visible.append(contentsOf: raw.unicodeScalars.filter { !invisibles.contains($0) })
+        let stripped = String(visible).filter { !$0.isWhitespace && !isDash($0) }
+        return stripped.uppercased()
     }
 
     public var check: Check {

@@ -1,0 +1,321 @@
+import Foundation
+import Testing
+@testable import MechViewKit
+
+struct VINCandidateExtractorTests {
+    private let honda = "1HGCM82633A004352"
+    private let mercedes = "1M8GDM9AXKP000007"
+
+    private func text(_ string: String, line: Int? = 0, confidence: Float? = 0.9) -> RecognizedItem {
+        RecognizedItem(kind: .text, text: string, confidence: confidence, lineIndex: line)
+    }
+
+    private func barcode(_ string: String) -> RecognizedItem {
+        RecognizedItem(kind: .barcode, text: string, confidence: nil, lineIndex: nil)
+    }
+
+    private func extract(_ items: [RecognizedItem], limit: Int = 5) -> [VINCandidate] {
+        VINCandidateExtractor.candidates(from: items, source: .photo, limit: limit)
+    }
+
+    /// A 17-digit VIN-shaped string with a correct check digit, built from a serial number.
+    private func makeValidVIN(serial: Int) -> String {
+        let tail = String(format: "%06d", serial)
+        for check in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "X"] {
+            let candidate = "1HGCM826" + check + "3A" + tail
+            if VIN(candidate).check == .valid { return candidate }
+        }
+        Issue.record("no check digit found")
+        return ""
+    }
+
+    // MARK: Barcodes
+
+    @Test func validBarcodeTokenIsTierBarcodeValid() {
+        let result = extract([barcode(honda)])
+        #expect(result.count == 1)
+        #expect(result.first?.vin == honda)
+        #expect(result.first?.tier == .barcodeValid)
+        #expect(result.first?.source == .photo)
+        #expect(result.first?.seenInFrames == 1)
+    }
+
+    @Test func eighteenCharTokenWithLeadingIIsStripped() {
+        let result = extract([barcode("I" + honda)])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .barcodeValid)
+    }
+
+    @Test func invalidChecksumBarcodeIsRejected() {
+        let bad = "1HGCM826" + "4" + "3A004352"
+        #expect(VIN(bad).check == .checksumMismatch)
+        #expect(extract([barcode(bad)]).isEmpty)
+        // Even next to the word VIN, a barcode never yields a mismatch or repaired candidate.
+        #expect(extract([barcode("VIN " + bad), barcode("1HGCMB2633A004352"), barcode("1HGCM82633AOO4352")]).isEmpty)
+    }
+
+    @Test func nonVINBarcodesAreRejected() {
+        let payloads = [
+            "DOT U2LL LMLR 5107",                  // tire DOT code
+            "4006381333931",                       // EAN-13
+            "https://example.com/parts?id=12345",  // URL
+            "00123456789012345678",                // GS1 SSCC-style, 20 digits
+            "9400111899223100012345678901",        // tracking number, 28 digits
+        ]
+        for payload in payloads {
+            #expect(extract([barcode(payload)]).isEmpty, "\(payload)")
+        }
+    }
+
+    @Test func longUnbrokenAlphanumericBarcodeNeverYieldsASlidingWindowVIN() {
+        let payload = "291417776317066907439150008063"
+        #expect(payload.count == 30)
+        // Proof the test bites: some 17-character window of this payload passes the check digit.
+        let chars = Array(payload)
+        let passingWindows = (0...(chars.count - 17)).filter { VIN(String(chars[$0..<($0 + 17)])).check == .valid }
+        #expect(!passingWindows.isEmpty)
+        #expect(extract([barcode(payload)]).isEmpty)
+        #expect(extract([text(payload)]).isEmpty)
+    }
+
+    @Test func delimitedMultiFieldPayloadFindsTheEmbeddedVIN() {
+        for separator in ["|", ";", ",", " "] {
+            let payload = ["SHOP42", honda, "ACCORD", "2003"].joined(separator: separator)
+            let result = extract([barcode(payload)])
+            #expect(result.map(\.vin) == [honda], "separator \(separator)")
+            #expect(result.first?.tier == .barcodeValid)
+        }
+    }
+
+    @Test func vinPastCharacter64InALongPayloadIsFound() {
+        let prefix = "DEALER=EXAMPLE MOTORS;STOCK=A12345;LOT=NORTH;NOTE=FRONT ROW BY THE GATE;"
+        #expect(prefix.count > 70)
+        let result = extract([barcode(prefix + "VIN=" + honda + ";END")])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .barcodeValid)
+    }
+
+    // MARK: Text tokens
+
+    @Test func textTokenOfExactly17IsFound() {
+        let result = extract([text("VIN " + honda)])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .textValid)
+        #expect(result.first?.confidence == 0.9)
+    }
+
+    @Test func adjacentTokensJoinedToExactly17AreFound() {
+        let result = extract([text("1HGCM 82633 A004352")])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .textValid)
+    }
+
+    @Test func tokensJoiningToMoreThan17AreNotJoined() {
+        // 6 + 5 + 7 = 18: no run of these tokens is exactly 17 characters.
+        #expect(extract([text("X1HGCM 82633 A004352")]).isEmpty)
+        // An 18-character token is not trimmed to 17 (only a leading I is stripped).
+        #expect(extract([text("X" + honda)]).isEmpty)
+        // Tokens from different observations are never joined.
+        #expect(extract([text("1HGCM 82633", line: 0), text("A004352", line: 1)]).isEmpty)
+    }
+
+    @Test func spacesAndDashesAreStripped() {
+        for input in ["1HGCM-82633-A004352", "1hgcm 8263\u{2013}3a004352", " 1HGCM\u{2014}82633\u{2014}A004352 "] {
+            let result = extract([text(input)])
+            #expect(result.map(\.vin) == [honda], "\(input)")
+            #expect(result.first?.tier == .textValid)
+        }
+    }
+
+    @Test func OIQMappingValidatesAndIsFlagged() {
+        for input in ["1HGCM82633AOO4352", "IHGCM82633A004352", "1HGCM82633A0Q4352"] {
+            let result = extract([text(input)])
+            #expect(result.map(\.vin) == [honda], "\(input)")
+            #expect(result.first?.tier == .textValidAfterOIQMapping)
+            #expect(result.first?.needsVerification == true)
+        }
+    }
+
+    // MARK: Swaps
+
+    @Test func swapOnlyWhenNothingElseInTheBatchValidates() {
+        // topCandidates(3) style: an exact read plus a misread alternative of a different VIN-shaped line.
+        let bogus = "1HGCMB2633A0042S2"  // one swap away from 1HGCMB2633A004252, a different "valid" VIN
+        #expect(VIN(bogus).check != .valid)
+        let alone = extract([text(bogus)])
+        #expect(alone.map(\.tier) == [.textValidAfterOneSwap])  // proof the bogus line alone yields a swap
+        let result = extract([text(honda, confidence: 0.5), text(bogus, confidence: 0.95)])
+        #expect(result.map(\.vin) == [honda])
+        #expect(!result.contains { $0.tier == .textValidAfterOneSwap })
+        // An O/I/Q-mapped valid read also blocks swaps.
+        let mapped = extract([text("1HGCM82633AOO4352"), text(bogus)])
+        #expect(mapped.map(\.vin) == [honda])
+        #expect(mapped.first?.tier == .textValidAfterOIQMapping)
+        // So does a valid barcode.
+        #expect(extract([barcode(mercedes), text(bogus)]).map(\.vin) == [mercedes])
+    }
+
+    @Test func oneSwapValidatesAndIsLowestValidTier() {
+        let misread = "1HGCMB2633A004352"  // 8 read as B
+        let result = extract([text(misread)])
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .textValidAfterOneSwap)
+        #expect(result.first?.needsVerification == true)
+        #expect(VINCandidate.Tier.textValidAfterOneSwap > .textValidAfterOIQMapping)
+        #expect(VINCandidate.Tier.textValidAfterOneSwap < .checksumMismatchNearVIN)
+    }
+
+    @Test func twoSwapsAreNeverTried() {
+        let twoAway = "1HGCMB2633A00435Z"  // 8 read as B and 2 read as Z
+        #expect(VIN(twoAway).check != .valid)
+        #expect(extract([text(twoAway)]).isEmpty)
+        // Not even near the word VIN as a repaired candidate; only as a raw mismatch would it show, and it isn't one.
+        #expect(!extract([text("VIN " + twoAway)]).contains { $0.vin == honda })
+    }
+
+    @Test func OIQPlusOneSwapIsConsideredInOnePass() {
+        let result = extract([text("1HGCMB2633A0O4352")])  // O for 0 and B for 8
+        #expect(result.map(\.vin) == [honda])
+        #expect(result.first?.tier == .textValidAfterOneSwap)
+    }
+
+    @Test func swapNeverOutranksUnmodifiedValidViaMerge() {
+        let swapFrame = VINCandidateExtractor.candidates(from: [text("1HGCMB2633A004352")], source: .video(seconds: 1))
+        let exactFrame = VINCandidateExtractor.candidates(from: [text(mercedes, confidence: 0.3)], source: .video(seconds: 9))
+        let merged = VINCandidateExtractor.merge([swapFrame, swapFrame, swapFrame, swapFrame, exactFrame])
+        #expect(merged.map(\.vin) == [mercedes, honda])
+        #expect(merged.last?.seenInFrames == 4)
+    }
+
+    // MARK: Checksum mismatch near "VIN"
+
+    @Test func checksumMismatchOnlyWhenTheWordVINIsOnTheSameOrThePreviousObservation() {
+        let mismatch = "1HGCM826" + "4" + "3A004352"
+        #expect(VIN(mismatch).check == .checksumMismatch)
+
+        let sameLine = extract([text("VIN: " + mismatch)])
+        #expect(sameLine.map(\.vin) == [mismatch])
+        #expect(sameLine.first?.tier == .checksumMismatchNearVIN)
+
+        let previousLine = extract([text("vin", line: 3), text(mismatch, line: 4)])
+        #expect(previousLine.map(\.tier) == [.checksumMismatchNearVIN])
+
+        #expect(extract([text("VIN", line: 0), text(mismatch, line: 2)]).isEmpty)   // two lines up
+        #expect(extract([text("VIN", line: 5), text(mismatch, line: 4)]).isEmpty)   // the line after
+        #expect(extract([text("VIN", line: nil), text(mismatch, line: nil)]).isEmpty)  // unknown order
+        #expect(extract([text("VINTAGE " + mismatch)]).isEmpty)  // the word must be VIN itself
+    }
+
+    @Test func randomSeventeenCharTextWithoutVINWordIsNotAMismatchCandidate() {
+        let mismatch = "1HGCM826" + "4" + "3A004352"
+        #expect(VIN(mismatch).check == .checksumMismatch)
+        #expect(extract([text(mismatch), text("PART NO " + mismatch, line: 1)]).isEmpty)
+    }
+
+    // MARK: Ranking, dedupe, cap
+
+    @Test func dedupeKeepsBestTier() {
+        let result = extract([text("1HGCM82633AOO4352"), barcode(honda), text(honda)])
+        #expect(result.count == 1)
+        #expect(result.first?.tier == .barcodeValid)
+
+        let textOnly = extract([text("1HGCM82633AOO4352", confidence: 0.99), text(honda, confidence: 0.4)])
+        #expect(textOnly.count == 1)
+        #expect(textOnly.first?.tier == .textValid)
+    }
+
+    @Test func cappedAtFive() {
+        let vins = (1...7).map { makeValidVIN(serial: $0) }
+        #expect(Set(vins).count == 7)
+        let result = extract(vins.enumerated().map { text($1, line: $0) })
+        #expect(result.count == 5)
+        #expect(extract(vins.map { text($0) }, limit: 2).count == 2)
+        #expect(VINCandidateExtractor.merge(vins.map { [VINCandidate(vin: $0, tier: .textValid, source: .photo, seenInFrames: 1, confidence: nil)] }).count == 5)
+    }
+
+    @Test func mergeCountsFramesAndRanksConsensusFirst() {
+        let a = VINCandidateExtractor.candidates(from: [text(honda, confidence: 0.99)], source: .video(seconds: 2))
+        let b1 = VINCandidateExtractor.candidates(from: [text(mercedes, confidence: 0.5)], source: .video(seconds: 4))
+        let b2 = VINCandidateExtractor.candidates(from: [text(mercedes, confidence: 0.6)], source: .video(seconds: 5))
+        let b3 = VINCandidateExtractor.candidates(from: [text(mercedes, confidence: 0.4)], source: .video(seconds: 6))
+        let merged = VINCandidateExtractor.merge([a, b1, b2, b3])
+        #expect(merged.map(\.vin) == [mercedes, honda])
+        #expect(merged.map(\.seenInFrames) == [3, 1])
+        #expect(merged.first?.source == .video(seconds: 4))
+        #expect(merged.first?.confidence == 0.6)
+        #expect(VINCandidateExtractor.merge([]).isEmpty)
+    }
+
+    @Test func mergeKeepsTierOrderBeforeCount() {
+        let barcodeFrame = VINCandidateExtractor.candidates(from: [barcode(mercedes)], source: .video(seconds: 7))
+        let swapFrame = VINCandidateExtractor.candidates(from: [text("1HGCMB2633A004352")], source: .video(seconds: 1))
+        let merged = VINCandidateExtractor.merge([swapFrame, swapFrame, swapFrame, barcodeFrame])
+        #expect(merged.map(\.vin) == [mercedes, honda])
+        #expect(merged.map(\.tier) == [.barcodeValid, .textValidAfterOneSwap])
+
+        // The same VIN seen at different tiers keeps its best tier and counts every frame.
+        let exactFrame = VINCandidateExtractor.candidates(from: [text(honda)], source: .video(seconds: 3))
+        let mixed = VINCandidateExtractor.merge([swapFrame, exactFrame])
+        #expect(mixed.count == 1)
+        #expect(mixed.first?.tier == .textValid)
+        #expect(mixed.first?.seenInFrames == 2)
+        #expect(mixed.first?.source == .video(seconds: 3))
+    }
+
+    // MARK: Robustness
+
+    @Test func emptyAndGarbageInput() {
+        #expect(extract([]).isEmpty)
+        #expect(extract([text(""), text("   "), text("!!!---|||"), barcode(""), barcode("\u{0}\u{1}")]).isEmpty)
+        #expect(extract([text("VIN"), text("VIN VIN VIN")]).isEmpty)
+        #expect(extract([text(String(repeating: "A1 ", count: 5000))]).isEmpty)
+        #expect(extract([text(honda)], limit: 0).isEmpty)
+        #expect(extract([text(honda)], limit: -3).isEmpty)
+    }
+
+    @Test func confusableMappingNeverProducesIOQ() {
+        let inputs = [
+            text("1HGCM82633AOO4352"), text("IHGCM82633A004352"), text("1HGCM82633A0Q4352"),
+            text("1HGCMB2633A0O4352"), text("VIN OIQOIQOIQOIQOIQOI"), text("VIN"), text("QQQQQQQQQQQQQQQQQ", line: 1),
+            text("VIN IIIIIIIIIIIIIIIII"), text("VIN 1HGCM82643AOO4352"),
+        ]
+        let result = extract(inputs, limit: 50)
+        #expect(!result.isEmpty)
+        for candidate in result {
+            #expect(candidate.vin.count == 17)
+            #expect(!candidate.vin.contains { "IOQ".contains($0) }, "\(candidate.vin)")
+            #expect(candidate.vin.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        }
+    }
+
+    @Test func lowercaseAndUnicodeInput() {
+        #expect(extract([text(honda.lowercased())]).map(\.vin) == [honda])
+        #expect(extract([text("1HGCM82\u{200B}633A00\u{00AD}4352")]).map(\.vin) == [honda])  // invisibles inside
+        #expect(extract([text("\u{1F697}" + honda + "\u{2705}")]).map(\.vin) == [honda])      // emoji around it
+        #expect(extract([text("\u{FF11}HGCM82633A004352")]).isEmpty)                         // full-width digit
+        #expect(extract([text("1HGCM82633A00435\u{0662}")]).isEmpty)                         // Arabic-Indic digit
+    }
+
+    @Test func badgeFlagsAreSeparate() {
+        func make(_ tier: VINCandidate.Tier) -> VINCandidate {
+            VINCandidate(vin: honda, tier: tier, source: .photo, seenInFrames: 1, confidence: nil)
+        }
+        #expect(make(.barcodeValid).isBarcode)
+        #expect(!make(.barcodeValid).needsVerification && !make(.barcodeValid).checksumMismatch)
+        #expect(!make(.textValid).isBarcode && !make(.textValid).needsVerification && !make(.textValid).checksumMismatch)
+        for tier in [VINCandidate.Tier.textValidAfterOIQMapping, .textValidAfterOneSwap] {
+            #expect(make(tier).needsVerification)
+            #expect(!make(tier).checksumMismatch && !make(tier).isBarcode)
+        }
+        #expect(make(.checksumMismatchNearVIN).checksumMismatch)
+        #expect(!make(.checksumMismatchNearVIN).needsVerification && !make(.checksumMismatchNearVIN).isBarcode)
+        #expect(make(.textValid).id == honda)
+    }
+
+    @Test func normaliseIsUnclampedAndMatchesInit() {
+        let long = String(repeating: "a-b ", count: 40)
+        #expect(VIN.normalise(long) == String(repeating: "AB", count: 40))
+        #expect(VIN(long).value == String(VIN.normalise(long).prefix(64)))
+        #expect(VIN.normalise(" 1hgcm\u{200B}-8263 3a004352\n") == honda)
+    }
+}
