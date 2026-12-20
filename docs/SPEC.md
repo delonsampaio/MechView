@@ -233,3 +233,5 @@ Direction (owner, 2026-12-19; see `docs/ROADMAP.md`): MechView is meant to grow 
 Discipline: additive optional fields with defaults are acceptable; structural refactors wait until the owner approves them (after the M1 validation). Never hard-code one-shop/one-vehicle/one-user assumptions into new code.
 
 M2 slice 1 (vehicle on the report: VIN decode and model-level recalls, `vehicle.json`, `RunState.scope.vehicleId`) is specified in `docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md`; it uses seam 1 (scope) and seam 4 (`VehicleDataProvider`) above. The VIN is never sent to Gemini.
+
+M2 slice 1b (getting the VIN from a photo or the walkaround video, on-device Apple Vision, never sent to an AI service) is specified in `docs/superpowers/specs/2026-12-19-m2-vin-capture-design.md`.

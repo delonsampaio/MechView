@@ -93,3 +93,25 @@ Run by the controller with a throwaway executable that links the real `MechViewK
 Also confirmed live: the `*` wildcard encoded as `%2A` is accepted by vPIC; a non-matching model on recallsByVehicle returns HTTP 400 with an empty `results` body; the recall-catalog endpoint lists duplicate model names. App-level checks: UI test `vehicle-ready` fixture (screenshot reviewed), 10 UI tests pass, Release build contains no fixture symbols.
 
 Not yet checked: a real VIN from the owner's own vehicle, camera VIN scanning (slice 1b), Dynamic Type at accessibility sizes and VoiceOver on the vehicle sheet.
+
+## 2026-12-19 — M2 slice 1b (VIN from a photo or the walkaround video): simulator results and phone checklist
+
+Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/2026-12-19-m2-vin-capture-design.md`). Simulator evidence: package 329+ tests (extractor), app unit tests 248, UI tests 15, Release build has no fixture symbols.
+
+| Area | Simulator result |
+|---|---|
+| Printed-text reading (real Vision on generated images) | works: a rendered VIN line and an upside-down image are read |
+| Barcode reading (Code 128, PDF417, QR) | NOT testable here: in the iOS 27 simulator every `DetectBarcodesRequest` throws "Failed to create barcode detector" (the same generated images decode on macOS Vision). Four tests are `.disabled` with that message. The reader falls back to text-only and logs one fixed fault line in that case |
+| Code 39 and Data Matrix (door-jamb stickers) | no CoreImage generator: phone only |
+| Video search | tested with generated videos (text in some frames, rotation metadata, 3600 s step cap <= 240 frames, cancellation, early-exit rules); one frame decoded at a time |
+| Camera, permission prompt, Settings link, system photo picker | not testable in the simulator |
+
+**Phone checklist (owner):**
+1. Door-jamb sticker: take a close photo with "Take a photo of the VIN" (accept the camera permission prompt). Expect a "Barcode" candidate at the top.
+2. Windshield-base plate through the glass (glare): expect a "Photo" candidate, possibly with "Verify characters".
+3. "Choose a photo" with a VIN photo from the Photos library (also try a HEIC / Live Photo).
+4. "Find VIN in the walkaround video" on a report whose clip shows the sticker or plate for a couple of seconds.
+5. Deny the camera permission in Settings, reopen the sheet: expect the message with the Settings link.
+6. Look at the new rows in Dark Mode and at a large text size (Settings > Accessibility > Display & Text Size > Larger Text).
+7. In Console (Mac, filter `VINReader`), check you do NOT see "Barcode detector unavailable; reading text only." during a sticker photo: if you do, barcode reading is broken on the phone and I need to know.
+8. Tell me the outcomes without pasting any VIN.
