@@ -30,7 +30,7 @@ struct HomeView: View {
                 ContentUnavailableView(
                     "No inspections yet",
                     systemImage: "car.side",
-                    description: Text("Pick a walkaround video to make a report."))
+                    description: Text(model.emptyDescription))
                 .allowsHitTesting(false)
             }
         }
@@ -45,7 +45,7 @@ struct HomeView: View {
             }
         }
         .task { await model.observe() }
-        .alert("Can't use that video", isPresented: errorBinding) {
+        .alert(model.errorTitle, isPresented: errorBinding) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.errorMessage ?? "")
@@ -62,7 +62,7 @@ struct HomeView: View {
             }
             Button("Cancel", role: .cancel) { model.cancelPendingImport() }
         } message: {
-            Text("Long videos take longer to upload and analyze, and may use more of your Gemini quota.")
+            Text("Long videos take longer to upload and analyze, and may use more of your daily service limit.")
         }
     }
 
@@ -147,25 +147,47 @@ private struct KeyBanner: View {
 
 private struct RunRowView: View {
     let row: HomeRow
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(row.worstSeverity?.color ?? Color.secondary.opacity(0.3))
-                .frame(width: 14, height: 14)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(row.state.createdAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.headline)
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        Group {
+            if typeSize.isAccessibilitySize {
+                // The chip drops under the dot so the date and the details keep the full width.
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        dot
+                        StatusChip(status: row.status)
+                    }
+                    texts
+                }
+            } else {
+                HStack(spacing: 12) {
+                    dot
+                    texts
+                    Spacer(minLength: 8)
+                    StatusChip(status: row.status)
+                }
             }
-            Spacer(minLength: 8)
-            StatusChip(status: row.status)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+    }
+
+    private var dot: some View {
+        Circle()
+            .fill(row.worstSeverity?.color ?? Color.secondary.opacity(0.3))
+            .frame(width: 14, height: 14)
+            .accessibilityHidden(true)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(row.state.createdAt.formatted(date: .abbreviated, time: .shortened))
+                .font(.headline)
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var detail: String {

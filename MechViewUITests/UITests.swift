@@ -88,7 +88,7 @@ final class UITests: XCTestCase {
         let first = cards.element(boundBy: 0)
         XCTAssertTrue(first.staticTexts["Urgent"].exists, "The first card must be the red one")
         XCTAssertTrue(first.staticTexts["Front brake pads"].exists)
-        XCTAssertTrue(first.images["Frame showing Front brake pads"].waitForExistence(timeout: 10),
+        XCTAssertTrue(first.images["Photo of Front brake pads"].waitForExistence(timeout: 10),
                       "The red card shows its annotated frame")
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.exists,
@@ -129,8 +129,8 @@ final class UITests: XCTestCase {
         let last = cards.element(boundBy: 2)
         XCTAssertTrue(last.staticTexts["Good"].exists, "The last card must be the green one")
         XCTAssertTrue(last.staticTexts["Battery"].exists)
-        XCTAssertTrue(last.staticTexts["No arrow for this finding"].exists, "hasArrow == false shows the note")
-        XCTAssertFalse(first.staticTexts["No arrow for this finding"].exists, "The red card has an arrow")
+        XCTAssertTrue(last.staticTexts["Photo shown without an arrow."].exists, "hasArrow == false shows the note")
+        XCTAssertFalse(first.staticTexts["Photo shown without an arrow."].exists, "The red card has an arrow")
         XCTAssertEqual(app.state, .runningForeground, "The app survived scrolling the long report")
         app.swipeUp()
         app.swipeUp()
@@ -143,7 +143,7 @@ final class UITests: XCTestCase {
 
         let empty = app.descendants(matching: .any).matching(identifier: "report.empty").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 10), "An empty report should say so")
-        XCTAssertTrue(empty.label.contains("No issues were reported"), "Got: \(empty.label)")
+        XCTAssertTrue(empty.label.contains("No findings were recorded from this video"), "Got: \(empty.label)")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "report.card").count, 0)
         capture("empty")
     }
@@ -156,11 +156,11 @@ final class UITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertEqual(status.label, "Something went wrong")
         let message = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "The Gemini service is rate-limiting this key")).firstMatch
+            NSPredicate(format: "label CONTAINS %@", "The report service is busy right now")).firstMatch
         XCTAssertTrue(message.exists, "The readable failure message should be on screen")
         let retry = app.buttons["processing.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        XCTAssertTrue(retry.isHittable, "Retry must be tappable")
+        XCTAssertTrue(retry.isHittable, "Try again must be tappable")
         XCTAssertFalse(app.buttons["processing.openReport"].exists, "A failed run with no report has nothing to open")
         capture("failed")
 
@@ -168,7 +168,7 @@ final class UITests: XCTestCase {
         let moved = expectation(
             for: NSPredicate(format: "label != %@", "Something went wrong"), evaluatedWith: status)
         wait(for: [moved], timeout: 10)
-        XCTAssertEqual(status.label, "Analyzing the video\u{2026}", "Retry resumes from the upload stage")
+        XCTAssertEqual(status.label, "Writing up your notes\u{2026}", "Try again resumes from the upload stage")
         XCTAssertFalse(app.buttons["processing.retry"].exists, "The failure card goes away once the run restarts")
         capture("failed-after-retry")
     }
@@ -180,9 +180,12 @@ final class UITests: XCTestCase {
         XCTAssertTrue(row.label.contains("Partial"), "A partly failed run is marked Partial, got: \(row.label)")
         row.tap()
 
-        let banner = app.staticTexts["Some arrows couldn't be placed."]
+        let status = app.staticTexts["processing.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Report ready (some arrows missing)", "A report exists: no red \"Something went wrong\"")
+        let banner = app.staticTexts["You can open the report now, or try again to place the missing arrows."]
         XCTAssertTrue(banner.waitForExistence(timeout: 10), "The partial banner should be shown")
-        XCTAssertTrue(app.buttons["processing.retry"].isHittable, "Retry must be tappable")
+        XCTAssertTrue(app.buttons["processing.retry"].isHittable, "Try again must be tappable")
         let openReport = app.buttons["processing.openReport"]
         XCTAssertTrue(openReport.exists, "The partial report can still be opened")
         capture("partial")
@@ -236,6 +239,10 @@ final class UITests: XCTestCase {
 
         let card = app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "A decoded vehicle should show its card")
+        XCTAssertTrue(card.staticTexts["Vehicle 2011 BMW X3"].exists, "The card is headed by year, make and model")
+        XCTAssertFalse(
+            card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "VIN")).firstMatch.exists,
+            "The VIN already in the field is not repeated on the card")
 
         let note = "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
             + "Check the VIN at nhtsa.gov/recalls."
@@ -244,11 +251,14 @@ final class UITests: XCTestCase {
         if app.keyboards.count > 0 { app.navigationBars.firstMatch.tap() }
         capture("vehicle-card")
         scrollUntil(app, noteText.exists && noteText.isHittable)
-        XCTAssertTrue(noteText.waitForExistence(timeout: 5), "The model-level recalls note should be shown verbatim")
+        XCTAssertTrue(noteText.waitForExistence(timeout: 5), "The recalls note should be shown verbatim")
 
         let rows = app.descendants(matching: .any).matching(identifier: "vehicle.recallRow")
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(rows.count, 2, "The fixture lists two recalls")
+        let parkOutside = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Park outside")).firstMatch
+        XCTAssertTrue(parkOutside.exists, "Park outside shows in the collapsed row, not only in the disclosure")
         scrollUntil(app, rows.element(boundBy: 1).frame.maxY < app.frame.maxY - 40)
         capture("vehicle-recalls")
     }
@@ -260,6 +270,25 @@ final class UITests: XCTestCase {
         let card = app.descendants(matching: .any).matching(identifier: "report.vehicleCard").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "An empty report still shows the vehicle card")
         XCTAssertTrue(app.buttons["report.addVehicle"].exists, "and the way to add a vehicle")
+    }
+
+    func testAccessibilityTextSizeReflowsHomeAndReport() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-UITestFixture", "report-mixed",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+        ]
+        app.launch()
+        let row = app.descendants(matching: .any).matching(identifier: "home.runRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The fixture run should be listed")
+        XCTAssertTrue(row.label.contains("Ready"), "The status chip is still part of the row, got: \(row.label)")
+        capture("home-ax")
+        row.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.waitForExistence(timeout: 10),
+            "The counts header is shown at accessibility sizes")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "report.card").firstMatch.exists)
+        capture("report-ax-top")
     }
 
     // MARK: Helpers

@@ -469,7 +469,8 @@ struct VehicleViewModelTests {
         #expect(model.phase == .ready)
         let warning = try #require(model.warning)
         #expect(warning.contains(nhtsaText))
-        #expect(warning.lowercased().contains("unverified"))
+        #expect(warning.contains("NHTSA couldn't confirm this VIN. Check these details against the car."))
+        #expect(!warning.lowercased().contains("unverified"))
     }
 
     @Test func suggestedVINReplacesTheFieldOnlyWhenClean() async throws {
@@ -552,7 +553,9 @@ struct VehicleViewModelTests {
 
         await model.lookUp()
         #expect(model.phase == .ready)
-        #expect(model.recallsNote == "Recalls not checked (offline).")
+        #expect(model.recallsNote == "Recalls couldn't be checked (offline). "
+            + "Check your connection and try again, or check nhtsa.gov/recalls.")
+        #expect(model.recallsCardLine == "Recalls couldn't be checked (offline)")
         #expect(model.canRetry)
 
         await model.retry()
@@ -580,7 +583,8 @@ struct VehicleViewModelTests {
         let saved = try #require(try await rig.savedRecord(run))
         #expect(saved.vehicle == vehicle())
         #expect(saved.recalls?.status == .notChecked(reason: "timeout"))
-        #expect(model.recallsNote == "Recalls not checked (timeout).")
+        #expect(model.recallsNote == "Recalls couldn't be checked (timeout). "
+            + "Check your connection and try again, or check nhtsa.gov/recalls.")
         #expect(model.canRetry)
     }
 
@@ -665,10 +669,10 @@ struct VehicleViewModelTests {
 
         let note = try #require(model.recallsNote)
         #expect(note == "NHTSA lists no recalls for 2003 HONDA Accord. NHTSA gives the same reply for a model "
-            + "with no recalls and for a name it does not recognise, so check the VIN at nhtsa.gov/recalls.")
+            + "with no recalls and for a name it does not recognize, so check the VIN at nhtsa.gov/recalls.")
         #expect(!note.contains("0 recalls"))
         #expect(model.recallsHeader == "Recalls for 2003 HONDA Accord")
-        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognised name); "
+        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognized name); "
             + "check the VIN at nhtsa.gov/recalls")
         #expect(!model.canRetry)
     }
@@ -686,7 +690,7 @@ struct VehicleViewModelTests {
         await model.load()
         #expect(model.recallsNote == VehicleViewModel.noRecallsListedNote(lookup(.noMatch)))
         #expect(model.recallsHeader == "Recalls for 2003 HONDA Accord")
-        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognised name); "
+        #expect(model.recallsCardLine == "NHTSA lists no recalls for 2003 HONDA Accord (same reply as for an unrecognized name); "
             + "check the VIN at nhtsa.gov/recalls")
     }
 
@@ -701,7 +705,7 @@ struct VehicleViewModelTests {
         model.vinText = badChecksumVIN
         #expect(model.vinCheck == .checksumMismatch)
         #expect(model.showsOverride)
-        #expect(model.warning != nil)
+        #expect(model.warning == "This VIN may have a typo. Double-check it, or look it up anyway.")
 
         // Without the override, nothing is sent; the VIN is still saved.
         await model.lookUp()
@@ -712,7 +716,7 @@ struct VehicleViewModelTests {
         await model.lookUp(overrideCheck: true)
         #expect(await provider.decodeCalls == [badChecksumVIN])
         #expect(model.phase == .ready)
-        #expect(model.warning?.lowercased().contains("unverified") == true)
+        #expect(model.warning?.contains("NHTSA couldn't confirm this VIN") == true)
     }
 
     @Test func wrongLengthBelow17SkipsAutoDecodeButSavesVIN() async throws {
@@ -1005,8 +1009,8 @@ struct VehicleViewModelTests {
         #expect(model.phase == .ready)
         #expect(model.record?.vehicle == vehicle())
         #expect(model.record?.recalls == nil)
-        #expect(model.recallsNote == "Recalls not checked.")
-        #expect(model.recallsCardLine == "Recalls not checked")
+        #expect(model.recallsNote == "Recalls not checked yet.")
+        #expect(model.recallsCardLine == "Recalls not checked yet")
         #expect(model.recallsHeader == "Recalls")
         #expect(model.canRetry)
         #expect(model.retryTargetsTypedVIN)
@@ -1023,7 +1027,7 @@ struct VehicleViewModelTests {
         let model2 = VehicleViewModel(runID: run2, store: rig.store, provider: FakeVehicleProvider())
         await model2.load()
         #expect(model2.phase == .ready)
-        #expect(model2.recallsNote == "Recalls not checked.")
+        #expect(model2.recallsNote == "Recalls not checked yet.")
         #expect(model2.canRetry)
     }
 
@@ -1068,7 +1072,7 @@ struct VehicleViewModelTests {
         #expect(model.record?.recalls?.status == .noMatch)
         #expect(model.modelCandidates.isEmpty)
         #expect(model.recallsNote == "NHTSA lists no recalls for 2003 HONDA F150. NHTSA gives the same reply for a "
-            + "model with no recalls and for a name it does not recognise, so check the VIN at nhtsa.gov/recalls.")
+            + "model with no recalls and for a name it does not recognize, so check the VIN at nhtsa.gov/recalls.")
         #expect(try await rig.savedRecord(run)?.recalls?.status == .noMatch)
 
         // Recalls found under the vPIC name: .checked with them.
@@ -1124,9 +1128,9 @@ struct VehicleViewModelTests {
         await model.lookUp()
         #expect(model.recallsSubject == "2003 HONDA ACCORD")
         #expect(model.recallsHeader == "Recalls (2) for 2003 HONDA ACCORD")
-        #expect(model.recallsCardLine == "2 model-level recalls listed")
+        #expect(model.recallsCardLine == "2 recalls listed for this model (not VIN-confirmed)")
 
-        // Untrusted: both say what was queried, marked unverified.
+        // Untrusted: both say what was queried, marked unconfirmed.
         let run2 = try await rig.makeRun()
         let model2 = VehicleViewModel(
             runID: run2, store: rig.store,
@@ -1135,11 +1139,13 @@ struct VehicleViewModelTests {
                 recalls: [.success(lookup(.checked, recalls: [recall("1")]))]))
         model2.vinText = badChecksumVIN
         await model2.lookUp(overrideCheck: true)
-        #expect(model2.recallsSubject == "2003 HONDA Accord (unverified decode)")
-        #expect(model2.recallsHeader == "Recalls (1) for 2003 HONDA Accord (unverified decode)")
-        #expect(model2.recallsCardLine == "1 model-level recall listed for 2003 HONDA Accord (unverified decode)")
+        #expect(model2.recallsSubject == "2003 HONDA Accord (unconfirmed)")
+        #expect(model2.recallsHeader == "Recalls (1) for 2003 HONDA Accord (unconfirmed)")
+        // One bracket only on the card line: no "(unconfirmed) (not VIN-confirmed)".
+        #expect(model2.recallsCardLine
+            == "1 recall listed for 2003 HONDA Accord (unconfirmed vehicle, not VIN-confirmed)")
 
-        // Untrusted no match: header and card name what was queried, marked unverified.
+        // Untrusted no match: header and card name what was queried, marked unconfirmed.
         let run3 = try await rig.makeRun()
         let model3 = VehicleViewModel(
             runID: run3, store: rig.store,
@@ -1148,9 +1154,9 @@ struct VehicleViewModelTests {
                 recalls: [.success(lookup(.noMatch))]))
         model3.vinText = badChecksumVIN
         await model3.lookUp(overrideCheck: true)
-        #expect(model3.recallsHeader == "Recalls for 2003 HONDA Accord (unverified decode)")
+        #expect(model3.recallsHeader == "Recalls for 2003 HONDA Accord (unconfirmed)")
         #expect(model3.recallsCardLine ==
-            "NHTSA lists no recalls for 2003 HONDA Accord (unverified decode) (same reply as for an unrecognised name); "
+            "NHTSA lists no recalls for 2003 HONDA Accord (unconfirmed vehicle; same reply as for an unrecognized name); "
             + "check the VIN at nhtsa.gov/recalls")
 
         // Trusted, after a model pick: the picked name is shown on the card too.
@@ -1168,7 +1174,7 @@ struct VehicleViewModelTests {
         #expect(model4.recallsHeader == "Recalls for 2003 HONDA F150")
         await model4.pickModel("F-150")
         #expect(model4.recallsHeader == "Recalls (1) for 2003 HONDA F-150")
-        #expect(model4.recallsCardLine == "1 model-level recall listed for 2003 HONDA F-150")
+        #expect(model4.recallsCardLine == "1 recall listed for 2003 HONDA F-150 (not VIN-confirmed)")
     }
 
     // MARK: Wiring

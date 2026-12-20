@@ -19,7 +19,7 @@ enum UITestFixture: String, Sendable {
     case reportEmpty = "report-empty"
     /// One failed run (rate limited during upload), no report.
     case runFailed = "run-failed"
-    /// One run that failed while drawing callouts, with a report that is missing some arrows.
+    /// One run that failed while drawing arrows, with a report that is missing some arrows.
     case runPartial = "run-partial"
     /// One finished run whose report file is missing, so the report screen shows its error.
     case reportBroken = "report-broken"
@@ -62,7 +62,7 @@ extension AppEnvironment {
 
 // MARK: - Fake vehicle provider
 
-/// Answers like a healthy NHTSA: any VIN decodes to a trusted BMW X3, with two recalls, one of them "park it".
+/// Answers like a healthy NHTSA: any VIN decodes to a trusted BMW X3, with two recalls, one of them "park it" and "park outside".
 /// Never touches the network.
 struct ReadyVehicleProvider: VehicleDataProvider {
     func decode(_ vin: VIN, modelYear: String?) async throws -> VehicleInfo {
@@ -85,7 +85,7 @@ struct ReadyVehicleProvider: VehicleDataProvider {
                     consequence: "An engine stall increases the risk of a crash.",
                     remedy: "Dealers will replace the fuel pump free of charge.",
                     reportReceivedDateText: "01/03/2020", reportReceivedDate: Self.utcDate(2020, 3, 1), manufacturer: "BMW of North America, LLC",
-                    notes: nil, parkIt: true, parkOutSide: false, overTheAirUpdate: false),
+                    notes: nil, parkIt: true, parkOutSide: true, overTheAirUpdate: false),
                 Recall(
                     campaignNumber: "00V000002", component: "BACK OVER PREVENTION:REAR VISIBILITY",
                     summary: "The rear camera image may not display.",
@@ -215,7 +215,7 @@ enum FixtureBuilder {
                 state.stage = .failed
                 state.revision = 0
                 state.failedStage = .uploading
-                state.failureMessage = "The Gemini service is rate-limiting this key. Wait a minute and tap Retry."
+                state.failureMessage = "The report service is busy right now. Wait a minute and try again."
                 try await store.save(state)
                 return [:]
 
@@ -233,7 +233,7 @@ enum FixtureBuilder {
                 var state = base
                 state.stage = .failed
                 state.failedStage = .pass2Done
-                state.failureMessage = "Some callouts couldn't be drawn. Tap Retry to try again."
+                state.failureMessage = "1 of 2 findings could not be located in their frames (fixture). The report is ready without those arrows; retry to try again."
                 let report = try await seed(
                     store, state: state, findings: Array(mixedFindings.prefix(2)), boxes: mixedBoxes, created: created)
                 return [runID: report]

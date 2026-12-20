@@ -46,6 +46,9 @@ struct ProcessingView: View {
                 ProgressView()
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Severity.red.color)
+            case .partial:
+                // A report exists: a quiet notice, not an error.
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Severity.yellow.color)
             case .done:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Severity.green.color)
             }
@@ -57,16 +60,15 @@ struct ProcessingView: View {
 
     private func failureCard(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if model.isPartial {
-                Text(model.partialMessage).font(.headline)
-            }
-            Text(message)
+            // With a report on hand the header already says so; the body is the one next step (the run's own
+            // failure text, with its technical detail, stays in the Playground).
+            Text(model.isPartial ? model.partialMessage : message)
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 Task { await model.retry() }
             } label: {
-                Label("Retry", systemImage: "arrow.clockwise")
+                Label("Try again", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
@@ -94,10 +96,13 @@ struct ProcessingView: View {
                     Image(systemName: icon(for: step.status))
                         .foregroundStyle(tint(for: step.status))
                         .frame(width: 24)
+                        .accessibilityHidden(true)
                     Text(step.title)
                         .foregroundStyle(step.status == .pending ? .secondary : .primary)
                 }
+                // "Upload, done": the icon alone says this on screen, so VoiceOver gets it as a value.
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(step.accessibilityStatus)
             }
         }
     }

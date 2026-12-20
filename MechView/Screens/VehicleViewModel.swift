@@ -89,20 +89,21 @@ final class VehicleViewModel {
     /// The decode on hand belongs to the VIN in the field and NHTSA could not verify it.
     var isUnverifiedCurrent: Bool { currentVehicle?.trusted == false }
 
-    /// An unverified decode (with NHTSA's own text) first, else a problem with the typed VIN.
+    /// The one sentence for a vehicle NHTSA could not confirm (also shown on the details card).
+    static let unconfirmedNote = "NHTSA couldn't confirm this VIN. Check these details against the car."
+
+    /// An unconfirmed vehicle (with NHTSA's own text) first, else a problem with the typed VIN.
     var warning: String? {
         if let vehicle = currentVehicle, !vehicle.trusted {
             let text = vehicle.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty
-                ? "Unverified: NHTSA could not confirm this vehicle from the VIN."
-                : "Unverified: NHTSA could not fully decode this VIN. NHTSA says: \(text)"
+            return text.isEmpty ? Self.unconfirmedNote : "\(Self.unconfirmedNote) NHTSA says: \(text)"
         }
         guard !normalisedVIN.isEmpty else { return nil }
         switch vinCheck {
         case .valid:
             return nil
         case .checksumMismatch:
-            return "The check digit doesn't match. Re-check the VIN, or look it up anyway."
+            return "This VIN may have a typo. Double-check it, or look it up anyway."
         case .badCharacters:
             return "A VIN uses only letters and digits, never I, O or Q. Re-check it, or look it up anyway."
         case .wrongLength:
@@ -116,7 +117,7 @@ final class VehicleViewModel {
     /// the two saves) says so, never nothing.
     var recallsNote: String? {
         guard record?.vehicle != nil else { return nil }
-        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked." }
+        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked yet." }
         switch lookup.status {
         case .checked where lookup.recalls.isEmpty, .noMatch:
             // An empty answer (a checked zero only exists in files from earlier builds) is never "0 recalls".
@@ -125,7 +126,7 @@ final class VehicleViewModel {
             return "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
                 + "Check the VIN at nhtsa.gov/recalls."
         case .notChecked(let reason):
-            return "Recalls not checked (\(reason))."
+            return "Recalls couldn't be checked (\(reason)). \(VehicleLookupError.nextStep)"
         case .needsModelPick:
             return "NHTSA lists nothing under \(decodedModelName ?? "the decoded model name"). These similar names "
                 + "have recalls; pick one only if it is this vehicle."
@@ -133,10 +134,10 @@ final class VehicleViewModel {
     }
 
     /// NHTSA's empty recall reply, in words: it is the same for a model with no recalls and for a name NHTSA
-    /// does not recognise, so it is never read as "0 recalls".
+    /// does not recognize, so it is never read as "0 recalls".
     static func noRecallsListedNote(_ lookup: RecallLookup) -> String {
         "NHTSA lists no recalls for \(queriedName(lookup) ?? "this vehicle"). NHTSA gives the same reply for a "
-            + "model with no recalls and for a name it does not recognise, so check the VIN at nhtsa.gov/recalls."
+            + "model with no recalls and for a name it does not recognize, so check the VIN at nhtsa.gov/recalls."
     }
 
     /// "2011 BMW X3" from what the lookup asked for; `nil` when all three are empty.
@@ -148,12 +149,12 @@ final class VehicleViewModel {
         return name.isEmpty ? nil : name
     }
 
-    /// What the recall lookup on hand was asked for ("2011 BMW X3"), marked "(unverified decode)" when
-    /// NHTSA could not verify the decode it came from. `nil` without a decode or a lookup.
+    /// What the recall lookup on hand was asked for ("2011 BMW X3"), marked "(unconfirmed)" when
+    /// NHTSA could not confirm the vehicle it came from. `nil` without a decode or a lookup.
     var recallsSubject: String? {
         guard let vehicle = record?.vehicle, let lookup = record?.recalls else { return nil }
         let shown = Self.queriedName(lookup) ?? "this vehicle"
-        return vehicle.trusted ? shown : "\(shown) (unverified decode)"
+        return vehicle.trusted ? shown : "\(shown) (unconfirmed)"
     }
 
     /// The recalls as the sheet lists them: Do-Not-Drive first, then newest report date first, recalls
@@ -183,26 +184,29 @@ final class VehicleViewModel {
         }
     }
 
-    /// The one recall line on the report card. It names what was queried when the decode is unverified
-    /// or the recalls were looked up under another model name than the decoded one (a picked name).
+    /// The one recall line on the report card. It names what was queried when the vehicle is unconfirmed
+    /// or the recalls were looked up under another model name than the decoded one (a picked name); it
+    /// carries ONE bracket, so an unconfirmed vehicle never reads "(unconfirmed) (not VIN-confirmed)".
     /// `nil` without a decode, and while the first recalls for a decode are being fetched.
     var recallsCardLine: String? {
         guard let vehicle = record?.vehicle else { return nil }
-        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked" }
+        guard let lookup = record?.recalls else { return phase == .checking ? nil : "Recalls not checked yet" }
         let sameName = lookup.queriedModel.trimmingCharacters(in: .whitespacesAndNewlines)
             .caseInsensitiveCompare(vehicle.model.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
-        let named = (vehicle.trusted && sameName) ? nil : recallsSubject
+        let askedFor = Self.queriedName(lookup)
         switch lookup.status {
         case .checked where lookup.recalls.isEmpty, .noMatch:
             // Always names what was asked (a checked zero only exists in files from earlier builds).
-            return "NHTSA lists no recalls for \(recallsSubject ?? "this vehicle") (same reply as for an unrecognised "
-                + "name); check the VIN at nhtsa.gov/recalls"
+            let same = "same reply as for an unrecognized name"
+            return "NHTSA lists no recalls for \(askedFor ?? "this vehicle") "
+                + "(\(vehicle.trusted ? same : "unconfirmed vehicle; \(same)")); check the VIN at nhtsa.gov/recalls"
         case .checked:
             let count = lookup.recalls.count
-            let text = "\(count) model-level recall\(count == 1 ? "" : "s") listed"
-            return named.map { "\(text) for \($0)" } ?? text
+            let name = (vehicle.trusted && sameName) ? "this model" : (askedFor ?? "this model")
+            let qualifier = vehicle.trusted ? "not VIN-confirmed" : "unconfirmed vehicle, not VIN-confirmed"
+            return "\(count) recall\(count == 1 ? "" : "s") listed for \(name) (\(qualifier))"
         case .notChecked(let reason):
-            return "Recalls not checked (\(reason))"
+            return "Recalls couldn't be checked (\(reason))"
         case .needsModelPick:
             return "Pick a model name to check recalls"
         }
@@ -415,8 +419,9 @@ final class VehicleViewModel {
             vehicle = try await provider.decode(vin, modelYear: nil)
         } catch {
             if Self.isCancellation(error) { return }
-            let text = (error as? LocalizedError)?.errorDescription ?? "The vehicle couldn't be looked up."
-            phase = .failed("\(text) The VIN is saved; try again.")
+            let text = (error as? LocalizedError)?.errorDescription
+                ?? "The vehicle couldn't be looked up. Check your connection and try again."
+            phase = .failed("\(text) Your VIN is saved.")
             return
         }
         guard var updated = record else { return }
