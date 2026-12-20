@@ -207,10 +207,10 @@ public struct NHTSAVehicleProvider: VehicleDataProvider {
     /// Short, URL-free reasons for `.notChecked`.
     static func reason(_ error: VehicleLookupError) -> String {
         switch error {
-        case .offline: "offline"
-        case .timedOut: "timeout"
-        case .http(let status): "NHTSA unavailable (HTTP \(status))"
-        case .unreadableReply: "NHTSA reply unreadable"
+        case .offline: "no internet"
+        case .timedOut: "NHTSA didn't respond in time"
+        case .http: "NHTSA is unavailable"
+        case .unreadableReply: "couldn't read NHTSA's reply"
         }
     }
 

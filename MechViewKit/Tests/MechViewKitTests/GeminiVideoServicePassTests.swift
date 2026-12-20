@@ -454,7 +454,7 @@ private func rawFinding(
         let log = try JSONDecoder().decode(
             CallLog.self, from: try #require(try await f.store.read(.pass1Call(f.revision), run: f.run)))
         #expect(log.statusCode == 0)
-        #expect(log.errorMessage == GeminiError.timedOut.errorDescription)
+        #expect(log.errorMessage == GeminiError.timedOut.technicalDescription)
     }
 
     @Test func unreadablePass1ReplyKeepsTheRealCallLog() async throws {
@@ -605,7 +605,7 @@ private func rawFinding(
         let client = ScriptedClient(reply: { _ in throw GeminiError.timedOut })
         let outcomes = try await f.service(client).runPass2(
             run: f.run, revision: f.revision, findings: [finding("f1", t: 10)], config: f.config, frames: FakeFrames(failing: []))
-        #expect(outcomes[0].errorMessage == GeminiError.timedOut.errorDescription)
+        #expect(outcomes[0].errorMessage == GeminiError.timedOut.technicalDescription)
     }
 
     @Test func pass2SkipsOnlyCleanlyCompletedResults() async throws {

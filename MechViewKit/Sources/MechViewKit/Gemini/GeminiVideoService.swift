@@ -215,7 +215,7 @@ extension GeminiVideoService {
             method: "POST", path: "/v1beta/models/\(model):generateContent",
             redactedHeaders: ["content-type": "application/json"],
             requestBody: body, statusCode: status, durationSeconds: seconds,
-            errorMessage: error.errorDescription ?? "The request failed.")
+            errorMessage: error.technicalDescription)
         await persistFailedPass1Call(run: run, revision: revision, log: log)
     }
 
@@ -478,7 +478,7 @@ extension GeminiVideoService {
         }
         // A `GeminiError` is key-free by construction. Any other error (a URL error carrying a request
         // URL, say) is redacted before it is written to `pass2/<id>.json` or shown.
-        if let known = error as? GeminiError, let text = known.errorDescription { return text }
+        if let known = error as? GeminiError { return known.technicalDescription }
         return Redactor.redact(text: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
 }
