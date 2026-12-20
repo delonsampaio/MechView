@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import MechViewKit
+import OSLog
 import Vision
 
 /// Reads barcodes and text from one image so `VINCandidateExtractor` can look for a VIN.
@@ -17,6 +18,8 @@ struct VisionVINReader: VINReading {
     static let candidatesPerLine = 3
     /// Ignore text shorter than this fraction of the image height (a VIN line is far larger).
     static let minimumTextHeightFraction: Float = 0.015
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "MechView", category: "VINReader")
 
     static let symbologies: [BarcodeSymbology] = [.code39, .code39FullASCII, .code128, .dataMatrix, .pdf417, .qr]
 
@@ -51,12 +54,23 @@ struct VisionVINReader: VINReading {
             // barcode runtime). One failed request fails the whole pass, so retry the text alone: a broken
             // barcode detector must not cost the mechanic the OCR read. If the text request fails too, throw.
             barcodes = []
-            lines = try await handler.perform(Self.makeTextRequest())
+            // A constant message only: no error text, payload, recognized text or image data. It exists so a
+            // silent downgrade to text-only on a real phone is visible in Console.
+            Self.log.fault("Barcode detector unavailable; reading text only.")
+            do {
+                lines = try await handler.perform(Self.makeTextRequest())
+            } catch {
+                // A cancellation that arrives during the retry is still a cancellation.
+                try Task.checkCancellation()
+                throw error
+            }
         }
         try Task.checkCancellation()
         return Self.items(barcodes: barcodes, lines: lines)
     }
 
+    /// `lineIndex` is the position in Vision's observation order, which is typically top-to-bottom but not
+    /// guaranteed; the extractor only uses it to look at the previous line.
     private static func items(barcodes: [BarcodeObservation], lines: [RecognizedTextObservation]) -> [RecognizedItem] {
         var items: [RecognizedItem] = []
         for barcode in barcodes {

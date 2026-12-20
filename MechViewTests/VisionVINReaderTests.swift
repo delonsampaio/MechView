@@ -113,7 +113,7 @@ struct VisionVINReaderTests {
         #expect(candidates(items).contains { $0.vin == Self.vin })
     }
 
-    @Test func textItemsCarryConfidenceAndAReadingOrderIndex() async throws {
+    @Test func textItemsCarryAConfidenceAndALineIndex() async throws {
         let items = try await reader.readItems(in: Self.textImage(["VIN", Self.vin]), orientation: .up)
         let text = items.filter { $0.kind == .text }
         #expect(!text.isEmpty)
