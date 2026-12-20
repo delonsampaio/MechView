@@ -78,8 +78,12 @@ struct VisionVINReader: VINReading {
             items.append(RecognizedItem(kind: .barcode, text: payload, confidence: barcode.confidence, lineIndex: nil))
         }
         for (index, line) in lines.enumerated() {
-            for candidate in line.topCandidates(candidatesPerLine) {
-                items.append(RecognizedItem(kind: .text, text: candidate.string, confidence: candidate.confidence, lineIndex: index))
+            // alternativeRank = position in topCandidates (0 = Vision's best reading), so the extractor can tell a
+            // lower-confidence alternative from the line's best reading.
+            for (rank, candidate) in line.topCandidates(candidatesPerLine).enumerated() {
+                items.append(RecognizedItem(
+                    kind: .text, text: candidate.string, confidence: candidate.confidence, lineIndex: index,
+                    alternativeRank: rank))
             }
         }
         return items

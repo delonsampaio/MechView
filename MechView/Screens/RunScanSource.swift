@@ -7,8 +7,8 @@ import Observation
 ///
 /// A failed state read does not leave the model without video for good: the model is still built (photo and
 /// camera scans work without a video), and the next `resolve()` (the report's `.task` running again, or the
-/// sheet being opened) reads the state again and rebuilds the model once it succeeds. A model that is busy is
-/// never replaced.
+/// sheet being opened) reads the state again and rebuilds the model once it succeeds. A model that is busy, shows
+/// candidates or holds a verify note is never replaced.
 @MainActor @Observable
 final class RunScanSource {
     private(set) var scan: VINScanViewModel?
@@ -36,7 +36,9 @@ final class RunScanSource {
         defer { resolving = false }
         let state = try? await store.state(for: runID)
         if let state {
-            guard scan?.isBusy != true else { return }
+            // Only an untouched model is replaced: never one that is busy, shows candidates, or holds a verify note
+            // (an unchecked VIN may still be in the field). It is rebuilt on a later resolve once it is clear.
+            if let scan, scan.isBusy || !scan.candidates.isEmpty || scan.verifyNote != nil { return }
             scan = makeScanModel(store.url(for: .original(state.originalFileName), run: runID), state.durationSeconds)
             isResolved = true
         } else if scan == nil {

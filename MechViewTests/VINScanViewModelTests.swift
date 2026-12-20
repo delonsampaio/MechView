@@ -696,4 +696,46 @@ struct VINScanViewModelTests {
         #expect(source.scan === second)
         #expect(store.readCount == 2)
     }
+
+    @Test func aModelWithAVerifyNoteOrCandidatesIsNotReplacedOnRetry() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let inner = FileInspectionStore(root: folder.url.appendingPathComponent("Inspections"))
+        let clip = folder.url.appendingPathComponent("source.mov")
+        try Data(repeating: 7, count: 2_000).write(to: clip)
+        let run = try await inner.createRun(copying: clip, durationSeconds: 60).id
+
+        // A verify note under the field (an unchecked VIN is still there): keep the model and its note.
+        let store = FailFirstStateStore(inner)
+        let source = RunScanSource(runID: run, store: store, makeScanModel: { url, seconds in
+            makeModel(reader: ScanReader(items: textItems(honda)), video: url, duration: seconds)
+        })
+        await source.resolve()
+        let first = try #require(source.scan)
+        _ = first.pick(VINCandidate(vin: honda, tier: .textValidAfterOneSwap, source: .photo, confidence: nil))
+        let note = try #require(first.verifyNote)
+        await source.resolve()
+        #expect(source.scan === first)
+        #expect(source.scan?.verifyNote == note)
+        #expect(!source.isResolved)
+        // Once the note is gone, the next resolve rebuilds with the video info.
+        first.reset()
+        await source.resolve()
+        #expect(source.scan !== first)
+        #expect(source.isResolved)
+        #expect(source.scan?.canFindInVideo == true)
+
+        // Candidates on screen: keep the model too.
+        let store2 = FailFirstStateStore(inner)
+        let source2 = RunScanSource(runID: run, store: store2, makeScanModel: { url, seconds in
+            makeModel(reader: ScanReader(items: textItems(honda)), video: url, duration: seconds)
+        })
+        await source2.resolve()
+        let withCandidates = try #require(source2.scan)
+        await withCandidates.scan(data: photoData())
+        #expect(!withCandidates.candidates.isEmpty)
+        await source2.resolve()
+        #expect(source2.scan === withCandidates)
+        #expect(!source2.isResolved)
+    }
 }
