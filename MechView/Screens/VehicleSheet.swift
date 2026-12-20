@@ -37,14 +37,7 @@ struct VehicleReportCard: View {
 
     private var hasVehicle: Bool { vehicle.savedVIN != nil || vehicle.record?.vehicle != nil }
 
-    /// A VIN is saved but nothing was looked up: the button is the "Look up" the note above points to
-    /// (it opens the sheet, where the VIN is ready to look up).
-    private var needsLookUp: Bool { vehicle.savedVIN != nil && vehicle.record?.vehicle == nil }
-
-    private var buttonTitle: String {
-        if needsLookUp { return "Look up" }
-        return hasVehicle ? "View or edit vehicle" : "Add vehicle (VIN)"
-    }
+    private var buttonTitle: String { hasVehicle ? "View or edit vehicle" : "Add vehicle (VIN)" }
 
     @ViewBuilder
     private var summary: some View {
@@ -71,7 +64,7 @@ struct VehicleReportCard: View {
             Text("VIN \(vin)")
                 .font(.system(.body, design: .monospaced))
                 .accessibilityLabel("VIN \(VehicleStyle.spelled(vin))")
-            Text("VIN saved. Tap Look up to get the vehicle details.").font(.footnote).foregroundStyle(.secondary)
+            Text("VIN saved. Open the vehicle to look it up.").font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             Text("Add the VIN to see the vehicle details and recalls for this model.")
@@ -233,9 +226,13 @@ struct VehicleSheet: View {
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            Button("Cancel") { vehicle.cancel() }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("vehicle.cancel")
+            Button {
+                vehicle.cancel()
+            } label: {
+                // Inside the label, so the whole 44 pt is the tap target.
+                Text("Cancel").frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("vehicle.cancel")
         }
     }
 

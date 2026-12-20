@@ -321,7 +321,7 @@ public actor ReportPipeline {
 
     // MARK: Messages
 
-    private static func message(for error: Error, stage: RunStage) -> String {
+    static func message(for error: Error, stage: RunStage) -> String {
         if let error = error as? GeminiError, let text = error.errorDescription { return text }
         if let error = error as? GeminiVideoServiceError, let text = error.errorDescription { return text }
         if let error = error as? ReportPipelineError, let text = error.errorDescription { return text }
@@ -333,7 +333,7 @@ public actor ReportPipeline {
         case .compressed: step = "Preparing the video"
         case .uploading: step = "Uploading the video"
         case .pass1Done: step = "Reading the findings"
-        case .pass2Done: step = "Locating the defects"
+        case .pass2Done: step = "Locating parts"
         default: step = "Building the report"
         }
         return "\(step) failed. Try again."

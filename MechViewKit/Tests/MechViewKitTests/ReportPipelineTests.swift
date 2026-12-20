@@ -546,6 +546,21 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(await f.annotator.calls.isEmpty)
     }
 
+    @Test func unexpectedErrorsGetAPlainStepMessageWithANextStep() {
+        struct Odd: Error {}
+        let expected: [(RunStage, String)] = [
+            (.compressed, "Preparing the video failed. Try again."),
+            (.uploading, "Uploading the video failed. Try again."),
+            (.pass1Done, "Reading the findings failed. Try again."),
+            (.pass2Done, "Locating parts failed. Try again."),
+            (.uploaded, "Building the report failed. Try again."),
+        ]
+        for (stage, text) in expected {
+            #expect(ReportPipeline.message(for: Odd(), stage: stage) == text)
+            #expect(!text.lowercased().contains("defect"))
+        }
+    }
+
     @Test func findingWithPass2ErrorStillReportedWithoutArrowThenRetries() async throws {
         let f = try await Fixture()
         // Only the yellow finding (f2, t = 10) fails. f1 locates at once; f3 tries t, t+1, t-1.

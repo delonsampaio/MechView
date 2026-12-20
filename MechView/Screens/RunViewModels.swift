@@ -355,7 +355,7 @@ final class RunViewModel {
     }
 
     var statusText: String {
-        if isShowingRetry { return "Retrying\u{2026}" }
+        if isShowingRetry { return "Trying again\u{2026}" }
         guard let stage else { return "Saving video\u{2026}" }
         if stage == .failed, isPartial { return partialHeader }
         return Self.statusText(for: stage)

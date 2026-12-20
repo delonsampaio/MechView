@@ -587,6 +587,10 @@ private func header(_ r: URLRequest, _ name: String) -> String? {
             #expect(!message.contains("SECRET"))
             #expect(message.contains("alt=json"))
             #expect(!(error.errorDescription ?? "").contains(testKey))
+            // The technical text is the one that carries the service's message, so it must stay key-free too.
+            #expect(error.technicalDescription.contains("alt=json"))
+            #expect(!error.technicalDescription.contains(testKey))
+            #expect(!error.technicalDescription.contains("SECRET"))
         }
     }
 

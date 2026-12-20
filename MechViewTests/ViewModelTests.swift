@@ -760,7 +760,7 @@ struct ViewModelTests {
         let retryTask = Task { await retrying.retry() }
         await gated.waitUntilStartCalled()
         #expect(retrying.headerState == .working)
-        #expect(retrying.statusText == "Retrying\u{2026}")
+        #expect(retrying.statusText == "Trying again\u{2026}")
         #expect(retrying.failureMessage == nil)
         await gated.releaseStart()
         await retryTask.value
@@ -852,7 +852,7 @@ struct ViewModelTests {
         await pipeline.waitUntilStartCalled()
         #expect(idle.current, "the retried upload keeps the screen awake")
         #expect(model.isActive)
-        #expect(model.statusText == "Retrying\u{2026}")
+        #expect(model.statusText == "Trying again\u{2026}")
         #expect(model.steps.map(\.status) == [.done, .current, .pending, .pending, .pending], "no red step while retrying")
         #expect(model.failureMessage == nil)
 
