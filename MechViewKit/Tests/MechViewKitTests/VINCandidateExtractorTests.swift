@@ -163,14 +163,20 @@ struct VINCandidateExtractorTests {
         #expect(result.first?.needsVerification == true)
         #expect(VINCandidate.Tier.textValidAfterOneSwap > .textValidAfterOIQMapping)
         #expect(VINCandidate.Tier.textValidAfterOneSwap < .checksumMismatchNearVIN)
+        // Near VIN, one line can yield both the labelled repair and the raw mismatch row.
+        let nearVIN = extract([text("VIN " + misread)])
+        #expect(nearVIN.map(\.vin) == [honda, misread])
+        #expect(nearVIN.map(\.tier) == [.textValidAfterOneSwap, .checksumMismatchNearVIN])
     }
 
     @Test func twoSwapsAreNeverTried() {
         let twoAway = "1HGCMB2633A00435Z"  // 8 read as B and 2 read as Z
         #expect(VIN(twoAway).check != .valid)
         #expect(extract([text(twoAway)]).isEmpty)
-        // Not even near the word VIN as a repaired candidate; only as a raw mismatch would it show, and it isn't one.
-        #expect(!extract([text("VIN " + twoAway)]).contains { $0.vin == honda })
+        // Near the word VIN it shows only as the raw tier-5 mismatch row, never repaired to the real VIN.
+        let nearVIN = extract([text("VIN " + twoAway)])
+        #expect(nearVIN.map(\.vin) == [twoAway])
+        #expect(nearVIN.map(\.tier) == [.checksumMismatchNearVIN])
     }
 
     @Test func OIQPlusOneSwapIsConsideredInOnePass() {
@@ -227,10 +233,82 @@ struct VINCandidateExtractorTests {
     @Test func cappedAtFive() {
         let vins = (1...7).map { makeValidVIN(serial: $0) }
         #expect(Set(vins).count == 7)
+        // Equal tier and confidence: the first five by input order survive.
         let result = extract(vins.enumerated().map { text($1, line: $0) })
-        #expect(result.count == 5)
-        #expect(extract(vins.map { text($0) }, limit: 2).count == 2)
-        #expect(VINCandidateExtractor.merge(vins.map { [VINCandidate(vin: $0, tier: .textValid, source: .photo, seenInFrames: 1, confidence: nil)] }).count == 5)
+        #expect(result.map(\.vin) == Array(vins.prefix(5)))
+        #expect(extract(vins.map { text($0) }, limit: 2).map(\.vin) == Array(vins.prefix(2)))
+        let merged = VINCandidateExtractor.merge(vins.map { [VINCandidate(vin: $0, tier: .textValid, source: .photo, seenInFrames: 1, confidence: nil)] })
+        #expect(merged.map(\.vin) == Array(vins.prefix(5)))
+    }
+
+    // MARK: Fix round 1
+
+    @Test func mismatchIsGatedLikeSwapsWithinTheBatch() {
+        let mismatch = "1HGCM826" + "4" + "3A004352"
+        #expect(VIN(mismatch).check == .checksumMismatch)
+        // An exact read plus a mismatched "VIN ..." alternative: only the exact read.
+        let withValid = extract([text(honda, confidence: 0.4), text("VIN " + mismatch, confidence: 0.95)])
+        #expect(withValid.map(\.vin) == [honda])
+        #expect(withValid.map(\.tier) == [.textValid])
+        // An O/I/Q-mapped valid read and a valid barcode gate it too.
+        #expect(extract([text("1HGCM82633AOO4352"), text("VIN " + mismatch)]).map(\.vin) == [honda])
+        #expect(extract([barcode(mercedes), text("VIN " + mismatch)]).map(\.vin) == [mercedes])
+        // A lone mismatch line near VIN still yields the tier-5 row.
+        #expect(extract([text("VIN " + mismatch)]).map(\.tier) == [.checksumMismatchNearVIN])
+    }
+
+    @Test func mergeDropsMismatchWhenAnyValidTierExists() {
+        let mismatch = "1HGCM826" + "4" + "3A004352"
+        let mismatchFrame = VINCandidateExtractor.candidates(from: [text("VIN " + mismatch)], source: .video(seconds: 1))
+        #expect(mismatchFrame.map(\.tier) == [.checksumMismatchNearVIN])
+        let validFrame = VINCandidateExtractor.candidates(from: [text(mercedes)], source: .video(seconds: 2))
+        #expect(VINCandidateExtractor.merge([mismatchFrame, mismatchFrame, validFrame]).map(\.vin) == [mercedes])
+        let swapFrame = VINCandidateExtractor.candidates(from: [text("1HGCMB2633A004352")], source: .video(seconds: 3))
+        #expect(VINCandidateExtractor.merge([mismatchFrame, swapFrame]).map(\.vin) == [honda])
+        // With no valid tier anywhere the mismatch row stays.
+        let onlyMismatch = VINCandidateExtractor.merge([mismatchFrame, mismatchFrame])
+        #expect(onlyMismatch.map(\.vin) == [mismatch])
+        #expect(onlyMismatch.first?.seenInFrames == 2)
+    }
+
+    @Test func degenerateRepeatedCharacterStringsAreRejected() {
+        let ones = String(repeating: "1", count: 17), zeros = String(repeating: "0", count: 17)
+        #expect(VIN(ones).check == .valid)   // proof the test bites: these pass the check digit
+        #expect(VIN(zeros).check == .valid)
+        #expect(extract([barcode(ones)]).isEmpty)
+        #expect(extract([barcode(zeros)]).isEmpty)
+        #expect(extract([text(ones)]).isEmpty)
+        #expect(extract([text(zeros)]).isEmpty)
+        #expect(extract([text(String(repeating: "Q", count: 17))]).isEmpty)
+        #expect(extract([text(String(repeating: "I", count: 17))]).isEmpty)
+        #expect(extract([text("0O0Q0O0Q0O0Q0O0Q0")]).isEmpty)
+        #expect(extract([text("VIN " + String(repeating: "5", count: 17))]).isEmpty)
+        #expect(extract([text("VIN " + String(repeating: "A", count: 17))]).isEmpty)
+    }
+
+    @Test func nonASCIITokensAreRejectedBeforeUppercasing() {
+        // Each would otherwise uppercase to exactly 17 legal ASCII characters.
+        let dotless = "\u{0131}HGCM82633A004352"          // ı -> I -> 1: would map to the Honda VIN
+        #expect(dotless.count == 17)
+        #expect(VIN.normalise(dotless) == "IHGCM82633A004352")
+        #expect(extract([text(dotless)]).isEmpty)
+        let sharpS = "1HGCM82633A0043\u{00DF}"            // ß -> SS
+        #expect(VIN.normalise(sharpS).count == 17)
+        #expect(extract([text("VIN " + sharpS)]).isEmpty)
+        let ligature = "1HGCM82633A0043\u{FB01}"          // ﬁ -> FI
+        #expect(VIN.normalise(ligature).count == 17)
+        #expect(extract([text("VIN " + ligature)]).isEmpty)
+        #expect(extract([barcode("I" + dotless)]).isEmpty)
+    }
+
+    @Test func mergeCountsEachFrameOnce() {
+        let a = VINCandidate(vin: honda, tier: .textValid, source: .video(seconds: 1), confidence: 0.5)
+        let aBetter = VINCandidate(vin: honda, tier: .barcodeValid, source: .video(seconds: 1), confidence: nil)
+        let b = VINCandidate(vin: honda, tier: .textValid, source: .video(seconds: 2), confidence: 0.7)
+        let merged = VINCandidateExtractor.merge([[a, a, aBetter], [b]])
+        #expect(merged.count == 1)
+        #expect(merged.first?.seenInFrames == 2)
+        #expect(merged.first?.tier == .barcodeValid)
     }
 
     @Test func mergeCountsFramesAndRanksConsensusFirst() {

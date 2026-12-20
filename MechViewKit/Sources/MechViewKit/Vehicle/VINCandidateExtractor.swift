@@ -17,13 +17,15 @@ public enum VINCandidateExtractor {
         var found: [VINCandidate] = []
         // O/I/Q-mapped strings that still fail the checksum; tried with one swap only if nothing better validates.
         var swapPending: [(mapped: String, confidence: Float?)] = []
+        // Checksum-mismatch rows near the word VIN, gated exactly like swaps.
+        var mismatchPending: [VINCandidate] = []
 
         for (item, tokens) in zip(items, tokenised) {
             switch item.kind {
             case .barcode:
                 // Barcodes are accepted only as an exact valid token: no mapping, swaps, joins or mismatch tier.
                 for token in tokens {
-                    if let vin = seventeen(from: token), VIN(vin).check == .valid {
+                    if let vin = seventeen(from: token), !isDegenerate(vin), VIN(vin).check == .valid {
                         found.append(VINCandidate(vin: vin, tier: .barcodeValid, source: source, confidence: item.confidence))
                     }
                 }
@@ -32,11 +34,13 @@ public enum VINCandidateExtractor {
                     vinWordLines.contains($0) || vinWordLines.contains($0 - 1)
                 } == true
                 for raw in textStrings(from: tokens) {
+                    let mapped = mapOIQ(raw)
+                    // 17 zeros or ones pass the check digit; a single repeated character is never a real VIN.
+                    guard !isDegenerate(mapped) else { continue }
                     if VIN(raw).check == .valid {
                         found.append(VINCandidate(vin: raw, tier: .textValid, source: source, confidence: item.confidence))
                         continue
                     }
-                    let mapped = mapOIQ(raw)
                     let mappedCheck = VIN(mapped).check
                     if mappedCheck == .valid {
                         found.append(VINCandidate(vin: mapped, tier: .textValidAfterOIQMapping, source: source, confidence: item.confidence))
@@ -45,21 +49,22 @@ public enum VINCandidateExtractor {
                     guard mappedCheck == .checksumMismatch else { continue }
                     swapPending.append((mapped, item.confidence))
                     if nearVINWord {
-                        found.append(VINCandidate(vin: mapped, tier: .checksumMismatchNearVIN, source: source, confidence: item.confidence))
+                        mismatchPending.append(VINCandidate(vin: mapped, tier: .checksumMismatchNearVIN, source: source, confidence: item.confidence))
                     }
                 }
             }
         }
 
-        // Swap gating across the whole batch: a legal-character swap is a guess, so it is offered only when no
-        // unmodified or O/I/Q-mapped read validates anywhere in this batch (topCandidates(3) alternatives would
-        // otherwise add bogus swaps next to an exact read).
+        // Gating across the whole batch: a legal-character swap or a checksum-mismatch row is a guess, so it is
+        // offered only when no unmodified or O/I/Q-mapped read validates anywhere in this batch (topCandidates(3)
+        // alternatives would otherwise add bogus rows next to an exact read).
         if !found.contains(where: { $0.tier <= .textValidAfterOIQMapping }) {
             for pending in swapPending {
-                for vin in oneSwapRepairs(of: pending.mapped) {
+                for vin in oneSwapRepairs(of: pending.mapped) where !isDegenerate(vin) {
                     found.append(VINCandidate(vin: vin, tier: .textValidAfterOneSwap, source: source, confidence: pending.confidence))
                 }
             }
+            found.append(contentsOf: mismatchPending)
         }
 
         let ranked = dedupe(found).enumerated().sorted { lhs, rhs in
@@ -71,15 +76,17 @@ public enum VINCandidateExtractor {
         return ranked.prefix(limit).map(\.element)
     }
 
-    /// Combines per-frame candidate lists: a VIN keeps its best tier and counts every frame that saw it. Tier
-    /// always ranks first, then the number of frames, then confidence, so repeats of a swapped read never
-    /// outrank an unmodified valid one.
+    /// Combines per-frame candidate lists: a VIN keeps its best tier and counts every frame that saw it. Each
+    /// per-frame list is deduplicated first (best tier kept, the largest `seenInFrames` taken, never summed), so a
+    /// VIN listed twice in one frame counts once. Tier always ranks first, then the number of frames, then
+    /// confidence, so repeats of a swapped read never outrank an unmodified valid one. Checksum-mismatch rows are
+    /// dropped when any valid tier exists in the merged set.
     public static func merge(_ perFrame: [[VINCandidate]], limit: Int = 5) -> [VINCandidate] {
         guard limit > 0 else { return [] }
         var order: [String] = []
         var byVIN: [String: VINCandidate] = [:]
         for frame in perFrame {
-            for candidate in frame {
+            for candidate in dedupeFrame(frame) {
                 guard let existing = byVIN[candidate.vin] else {
                     order.append(candidate.vin)
                     byVIN[candidate.vin] = candidate
@@ -99,7 +106,10 @@ public enum VINCandidateExtractor {
                                                     seenInFrames: frames, confidence: best.confidence)
             }
         }
-        let ranked = order.enumerated().compactMap { index, vin in byVIN[vin].map { (index, $0) } }.sorted { lhs, rhs in
+        let hasValid = byVIN.values.contains { $0.tier <= .textValidAfterOneSwap }
+        let kept = order.enumerated().compactMap { index, vin in byVIN[vin].map { (index, $0) } }
+            .filter { !hasValid || $0.1.tier != .checksumMismatchNearVIN }
+        let ranked = kept.sorted { lhs, rhs in
             if lhs.1.tier != rhs.1.tier { return lhs.1.tier < rhs.1.tier }
             if lhs.1.seenInFrames != rhs.1.seenInFrames { return lhs.1.seenInFrames > rhs.1.seenInFrames }
             let left = lhs.1.confidence ?? -.infinity, right = rhs.1.confidence ?? -.infinity
@@ -115,10 +125,24 @@ public enum VINCandidateExtractor {
 
     /// Splits on whitespace, punctuation (every dash included) and symbols, then normalises each token like `VIN`
     /// (invisible format characters stripped, uppercased). Empty tokens are dropped.
+    /// A token holding any non-ASCII scalar other than the invisibles `VIN.normalise` strips becomes a
+    /// placeholder that can never validate and breaks a join run, checked BEFORE uppercasing so `ß` (-> SS),
+    /// `ﬁ` (-> FI) or dotless `ı` (-> I) cannot turn into legal ASCII or change length.
     static func tokens(in text: String) -> [String] {
         text.split { $0.isWhitespace || $0.isPunctuation || $0.isSymbol }
-            .map { VIN.normalise(String($0)) }
+            .map { piece -> String in
+                let raw = String(piece)
+                let asciiOnly = raw.unicodeScalars.allSatisfy { $0.isASCII || VIN.normalise(String($0)).isEmpty }
+                return asciiOnly ? VIN.normalise(raw) : nonASCIIPlaceholder
+            }
             .filter { !$0.isEmpty }
+    }
+
+    private static let nonASCIIPlaceholder = "\u{FFFD}"
+
+    /// Every character the same (17 zeros, 17 ones, 17 fives...).
+    private static func isDegenerate(_ string: String) -> Bool {
+        Set(string).count <= 1
     }
 
     /// Only plain ASCII letters and digits can be part of a VIN.
@@ -200,6 +224,14 @@ public enum VINCandidateExtractor {
             }
         }
         return order.compactMap { best[$0] }
+    }
+
+    /// One entry per VIN within a single frame: best tier (then higher confidence), largest `seenInFrames`.
+    private static func dedupeFrame(_ frame: [VINCandidate]) -> [VINCandidate] {
+        let frames = Dictionary(frame.map { ($0.vin, $0.seenInFrames) }, uniquingKeysWith: max)
+        return dedupe(frame).map {
+            VINCandidate(vin: $0.vin, tier: $0.tier, source: $0.source, seenInFrames: frames[$0.vin] ?? 1, confidence: $0.confidence)
+        }
     }
 
     private static func maxConfidence(_ lhs: Float?, _ rhs: Float?) -> Float? {
