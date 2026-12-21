@@ -59,6 +59,8 @@ struct TextRedactor: Sendable {
 /// does not stop the app from starting: `keyProblem` carries the message the Home screen shows.
 @MainActor
 final class AppEnvironment {
+    /// Runs that just finished, so their report searches its video for a VIN once.
+    let freshRuns = FreshRuns()
     let store: any InspectionStore
     let pipeline: any PipelineControlling
     let configProvider: any RunConfigProviding

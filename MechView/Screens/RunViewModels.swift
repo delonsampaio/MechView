@@ -22,6 +22,19 @@ enum RootNavigation {
     }
 }
 
+/// Runs that just finished on the Processing screen: their report starts the automatic VIN search once.
+/// A report opened from Home is never in here. A shared object, not view `@State`: the closure that records a
+/// finished run and the destination that builds the report must see the same set.
+@MainActor
+final class FreshRuns {
+    private var ids: Set<UUID> = []
+
+    func markFinished(_ id: UUID) { ids.insert(id) }
+    func contains(_ id: UUID) -> Bool { ids.contains(id) }
+    /// The report took its one search; a later open does not search again.
+    func consume(_ id: UUID) { ids.remove(id) }
+}
+
 // MARK: - Shared report lookup
 
 extension InspectionStore {

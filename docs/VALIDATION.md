@@ -133,3 +133,6 @@ Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/20
 4. A report that already has a saved VIN never shows the line.
 5. Leave the report while the line says "Searching": nothing keeps running (no battery drain, no result appears later).
 6. A clip with no VIN in it: no line and no message at all.
+
+### First phone try (2026-12-21): no search started
+A finished run opened its report but never searched. Cause (reproduced in the simulator with the new `run-finishes` fixture, traced with temporary file logging that was removed): the set of just-finished runs lived in `RootView` `@State`. The closure that records a finished run and the navigation destination that builds the report did not see the same set, so the report was built with "fresh" false and the one-time search never started. Fix: the set is now a shared object (`FreshRuns`, held by `AppEnvironment`). The unit tests could not see this; the new UI test `testAFinishedRunSearchesItsVideoWhenTheReportOpens` finishes a run on the Processing screen, expects the "VIN found in video" line on the opened report, and expects no search when the same report is opened again from Home. Steps 1 to 6 above still need a phone retest.

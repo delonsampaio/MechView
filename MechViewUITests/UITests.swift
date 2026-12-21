@@ -310,6 +310,30 @@ final class UITests: XCTestCase {
         XCTAssertTrue(candidates.element(boundBy: 1).waitForExistence(timeout: 5), "The candidates are still listed")
     }
 
+    func testAFinishedRunSearchesItsVideoWhenTheReportOpens() {
+        let app = launch(fixture: "run-finishes")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        // The run finishes on the Processing screen and the report opens by itself; its card then says what
+        // the background search found.
+        XCTAssertTrue(app.buttons["report.addVehicle"].waitForExistence(timeout: 20), "The report opens by itself")
+        let line = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "A run that just finished searches its video")
+        XCTAssertTrue(line.label.contains("VIN found in video"), "The line says what was found")
+        capture("finished-run-found")
+
+        // The same report opened from Home again does not search.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openFirstRun(in: app)
+        XCTAssertTrue(app.buttons["report.addVehicle"].waitForExistence(timeout: 10))
+        XCTAssertFalse(
+            app.descendants(matching: .any)["report.vinSearchStatus"].waitForExistence(timeout: 3),
+            "A report opened from Home does not start a search")
+    }
+
     func testVerifyNoteAppearsForASwappedCandidate() {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)

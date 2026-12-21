@@ -712,6 +712,18 @@ struct ViewModelTests {
         #expect(RootNavigation.pushingReport(id, onto: [.report(other)], replacing: nil) == [.report(other), .report(id)])
     }
 
+    @MainActor
+    @Test func aFinishedRunIsFreshUntilItsReportTakesTheSearch() {
+        let tracker = FreshRuns()
+        let id = UUID(), other = UUID()
+        #expect(!tracker.contains(id), "A run opened from Home is never fresh")
+        tracker.markFinished(id)
+        #expect(tracker.contains(id))
+        #expect(!tracker.contains(other))
+        tracker.consume(id)
+        #expect(!tracker.contains(id), "One search per finished run")
+    }
+
     @Test func cancelWithoutClaimDeletesTheTempCopy() async throws {
         let rig = Rig()
         defer { rig.cleanUp() }
