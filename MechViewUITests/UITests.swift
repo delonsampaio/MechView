@@ -334,6 +334,38 @@ final class UITests: XCTestCase {
             "A report opened from Home does not start a search")
     }
 
+    func testAFinishedRunLoadsOneCleanVINByItself() {
+        let app = launch(fixture: "run-finishes-clean")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        // The clean VIN is looked up as if typed: the card shows the vehicle and says where the VIN came from.
+        let note = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(note.waitForExistence(timeout: 20), "The card says the VIN was read from the video")
+        XCTAssertTrue(note.label.contains("VIN read from the video"))
+        let vehicle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "BMW")).firstMatch
+        XCTAssertTrue(vehicle.waitForExistence(timeout: 10), "The vehicle was looked up without a tap")
+        capture("finished-run-loaded")
+    }
+
+    func testAFinishedRunWithAVINThatNeedsCheckingSaysSo() {
+        let app = launch(fixture: "run-finishes-check")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        let line = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "A read that needs checking is mentioned")
+        XCTAssertTrue(line.label.contains("needs checking"), "The line says it needs checking")
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "BMW")).firstMatch.exists,
+            "Nothing is looked up until the mechanic reviews it")
+        capture("finished-run-needs-checking")
+    }
+
     func testVerifyNoteAppearsForASwappedCandidate() {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)

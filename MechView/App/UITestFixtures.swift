@@ -37,6 +37,10 @@ enum UITestFixture: String, Sendable {
     /// A run that failed once, with its report and a stub original video ready. Try again finishes it on the
     /// Processing screen, which then opens the report, like a real run.
     case runFinishes = "run-finishes"
+    /// Like `runFinishes`, but the video holds one clean VIN, so the report loads and looks it up by itself.
+    case runFinishesClean = "run-finishes-clean"
+    /// Like `runFinishes`, but the video holds only a VIN that needs checking.
+    case runFinishesCheck = "run-finishes-check"
 
     static let launchArgument = "-UITestFixture"
 
@@ -68,7 +72,7 @@ extension AppEnvironment {
                 ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil,
             vehicleProvider: fixture.usesReadyVehicleProvider ? ReadyVehicleProvider() : FixtureVehicleProvider(),
             vinReader: FixtureVINReader(findsVIN: fixture != .vinScanEmpty),
-            videoVINFinder: FixtureVideoVINFinder(candidates: fixture == .vinScanEmpty ? [] : FixtureVINScan.candidates),
+            videoVINFinder: FixtureVideoVINFinder(candidates: fixture.videoCandidates),
             cameraAccess: FixtureCameraAccess())
     }
 }
@@ -76,13 +80,27 @@ extension AppEnvironment {
 private extension UITestFixture {
     var usesReadyVehicleProvider: Bool {
         switch self {
-        case .vehicleReady, .vinScanReady, .vinScanEmpty, .runFinishes: true
+        case .vehicleReady, .vinScanReady, .vinScanEmpty: true
+        case _ where isFinishingRun: true
         default: false
         }
     }
 
     /// The run folder gets a stub original video, so "Find VIN in video" is offered.
-    var hasOriginalVideo: Bool { self == .vinScanReady || self == .vinScanEmpty || self == .runFinishes }
+    var hasOriginalVideo: Bool { self == .vinScanReady || self == .vinScanEmpty || isFinishingRun }
+
+    /// A run that finishes when Try again is tapped (see `runFinishes`).
+    var isFinishingRun: Bool { self == .runFinishes || self == .runFinishesClean || self == .runFinishesCheck }
+
+    /// What the fake video finder answers.
+    var videoCandidates: [VINCandidate] {
+        switch self {
+        case .vinScanEmpty: []
+        case .runFinishesClean: [FixtureVINScan.candidates[0]]
+        case .runFinishesCheck: [FixtureVINScan.candidates[1]]
+        default: FixtureVINScan.candidates
+        }
+    }
 }
 
 // MARK: - Fake VIN scan
@@ -205,7 +223,7 @@ actor FixturePipeline: PipelineControlling {
         let stage = fixture.retryStage
         guard let state = try? await store.update(run, { state in
             state.stage = stage
-            if fixture == .runFinishes { state.revision = 1 }
+            if fixture.isFinishingRun { state.revision = 1 }
             state.failedStage = nil
             state.failureMessage = nil
         }) else { return }
@@ -259,7 +277,7 @@ private extension UITestFixture {
     var retryStage: RunStage {
         switch self {
         case .runPartial: .pass2Done
-        case .runFinishes: .rendered
+        case .runFinishes, .runFinishesClean, .runFinishesCheck: .rendered
         default: .uploaded
         }
     }
@@ -308,7 +326,7 @@ enum FixtureBuilder {
                 try await store.save(state)
                 return [:]
 
-            case .runFinishes:
+            case .runFinishes, .runFinishesClean, .runFinishesCheck:
                 let report = try await seed(
                     store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
                 try await store.write(Data(repeating: 0, count: 64), .original(base.originalFileName), run: runID)

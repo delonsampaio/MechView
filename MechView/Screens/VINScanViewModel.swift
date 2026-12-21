@@ -192,23 +192,55 @@ final class VINScanViewModel {
 
     nonisolated static let searchingLineText = "Searching the video for a VIN\u{2026}"
     nonisolated static let foundLineText = "VIN found in video. Tap to review."
+    nonisolated static let needsCheckingLineText = "A VIN was found in the video but needs checking. Tap to review."
+    nonisolated static let loadedLineText = "VIN read from the video. Check it against the car."
 
     /// What the report's vehicle card says about the search.
     enum CardLine: Equatable {
         case searching
+        /// Results to review: two clean VINs, or a clean one that is about to be loaded.
         case found
+        /// Only reads that need checking (swapped letters, or a check digit that does not match).
+        case needsChecking
+        /// The one clean VIN was put in the vehicle card and looked up.
+        case loadedFromVideo
     }
 
-    /// `nil` when there is nothing to say: no search, no result, a failure, or only check-digit guesses. The
-    /// line says "in video", so only candidates read from the video count (a photo scan's results are not
-    /// announced on the card).
+    /// The VIN the search loaded into the vehicle card by itself, if it did. In memory only.
+    private(set) var autoLoadedVIN: String?
+
+    /// `nil` when there is nothing to say: no search, no result, or a failure. The line says "in video", so only
+    /// candidates read from the video count (a photo scan's results are not announced on the card).
     var cardLine: CardLine? {
         switch phase {
-        case .searchingVideo: .searching
-        case .results where candidates.contains(where: { $0.tier != .checksumMismatchNearVIN && $0.source.isVideo }):
-            .found
-        case .idle, .reading, .results, .noResult, .failed: nil
+        case .searchingVideo: return .searching
+        case .results:
+            let video = candidates.filter { $0.source.isVideo }
+            guard !video.isEmpty else { return nil }
+            if autoLoadedVIN != nil { return .loadedFromVideo }
+            let usable = video.filter { $0.tier != .checksumMismatchNearVIN }
+            return usable.contains(where: { $0.tier <= .textValid }) ? .found : .needsChecking
+        case .idle, .reading, .noResult, .failed: return nil
         }
+    }
+
+    /// The one VIN to load by itself: the video gave exactly one VIN that passes its check digit as read (a
+    /// barcode, or text with no letter changes), and no other read that is not a plain check-digit guess
+    /// disagrees with it. Two clean VINs, or a clean one beside a swapped read, are left to the mechanic.
+    private var cleanVideoVIN: String? {
+        guard phase == .results else { return nil }
+        let reads = candidates.filter { $0.source.isVideo && $0.tier != .checksumMismatchNearVIN }
+        let clean = Set(reads.filter { $0.tier <= .textValid }.map(\.vin))
+        guard clean.count == 1, Set(reads.map(\.vin)) == clean else { return nil }
+        return clean.first
+    }
+
+    /// Hands out the clean VIN once, for the report to put in the vehicle card and look up. Remembers it so
+    /// the card can say where the VIN came from.
+    func takeVINToLoad() -> String? {
+        guard autoLoadedVIN == nil, let vin = cleanVideoVIN else { return nil }
+        autoLoadedVIN = vin
+        return vin
     }
 
     /// Whether a report that just opened starts the automatic search: only a run that just finished, once its
@@ -219,7 +251,7 @@ final class VINScanViewModel {
 
     /// The search that starts by itself when a finished run's report opens. Runs only for an untouched model
     /// (nothing running, no results to replace), a run without a saved VIN, and a run with its original video.
-    /// It never picks, fills in or looks anything up.
+    /// It only searches; the report decides whether to load a clean result (`takeVINToLoad`).
     func searchVideoAutomatically(hasSavedVIN: Bool) async {
         guard !hasSavedVIN, phase == .idle, candidates.isEmpty, canFindInVideo else { return }
         await findInVideo()
@@ -275,6 +307,7 @@ final class VINScanViewModel {
         generation += 1
         phase = .idle
         candidates = []
+        autoLoadedVIN = nil
         verifyNote = nil
     }
 
@@ -302,6 +335,7 @@ final class VINScanViewModel {
         generation += 1
         phase = busy
         candidates = []
+        autoLoadedVIN = nil
         // `verifyNote` stays: it belongs to the VIN already in the field and lasts until that text changes or a
         // look-up starts (the sheet clears it then), not until the next scan.
         return true

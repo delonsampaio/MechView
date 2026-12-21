@@ -136,3 +136,15 @@ Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/20
 
 ### First phone try (2026-12-21): no search started
 A finished run opened its report but never searched. Cause (reproduced in the simulator with the new `run-finishes` fixture, traced with temporary file logging that was removed): the set of just-finished runs lived in `RootView` `@State`. The closure that records a finished run and the navigation destination that builds the report did not see the same set, so the report was built with "fresh" false and the one-time search never started. Fix: the set is now a shared object (`FreshRuns`, held by `AppEnvironment`). The unit tests could not see this; the new UI test `testAFinishedRunSearchesItsVideoWhenTheReportOpens` finishes a run on the Processing screen, expects the "VIN found in video" line on the opened report, and expects no search when the same report is opened again from Home. Steps 1 to 6 above still need a phone retest.
+
+## M2: auto-load of a clean VIN from the video (branch m2-auto-vin-fix), phone checklist
+Owner approved 2026-12-21 (reverses the earlier "never auto-fill / auto look-up" rule for clean reads only).
+Rule: the video gave exactly one VIN that passes its check digit as read (barcode, or text with no letter changes), and no other read except plain check-digit guesses disagrees. Then the report fills the VIN and looks it up (NHTSA) as if typed, and the card says "VIN read from the video. Check it against the car."
+1. A clip that shows one clean plate or barcode: after the run finishes, the vehicle card fills in by itself (make, model, year, recalls) with the "read from the video" note.
+2. A clip where the only read needs checking (swapped letters, or a check digit that does not match): no look-up; the card says "A VIN was found in the video but needs checking. Tap to review."
+3. A clip with two different clean VINs, or a clean one beside a swapped read: no look-up; "VIN found in video. Tap to review."
+4. Type or save a VIN yourself first, or open the report from Home: nothing is loaded over it.
+5. If the look-up cannot reach NHTSA (airplane mode): the VIN stays in the card with the usual "couldn't check" state and Retry.
+6. If the loaded car is wrong: open "View or edit vehicle", pick another candidate or type the right VIN.
+Automated: unit tests for the rule (AutomaticVINSearchTests), UI tests `testAFinishedRunLoadsOneCleanVINByItself` and `testAFinishedRunWithAVINThatNeedsCheckingSaysSo` (fixtures run-finishes-clean, run-finishes-check).
+
