@@ -218,19 +218,19 @@ final class VINScanViewModel {
             let video = candidates.filter { $0.source.isVideo }
             guard !video.isEmpty else { return nil }
             if autoLoadedVIN != nil { return .loadedFromVideo }
-            let usable = video.filter { $0.tier != .checksumMismatchNearVIN }
-            return usable.contains(where: { $0.tier <= .textValid }) ? .found : .needsChecking
+            return video.contains(where: { $0.isLoadable }) ? .found : .needsChecking
         case .idle, .reading, .noResult, .failed: return nil
         }
     }
 
     /// The one VIN to load by itself: the video gave exactly one VIN that passes its check digit as read (a
-    /// barcode, or text with no letter changes), and no other read that is not a plain check-digit guess
+    /// barcode, text with no letter changes, or text where only O, I or Q became 0, 1 or 0 and the same read
+    /// showed in at least two frames), and no other read that is not a plain check-digit guess
     /// disagrees with it. Two clean VINs, or a clean one beside a swapped read, are left to the mechanic.
     private var cleanVideoVIN: String? {
         guard phase == .results else { return nil }
         let reads = candidates.filter { $0.source.isVideo && $0.tier != .checksumMismatchNearVIN }
-        let clean = Set(reads.filter { $0.tier <= .textValid }.map(\.vin))
+        let clean = Set(reads.filter { $0.isLoadable }.map(\.vin))
         guard clean.count == 1, Set(reads.map(\.vin)) == clean else { return nil }
         return clean.first
     }
@@ -401,6 +401,15 @@ final class VINScanViewModel {
         case MediaError.noVideoTrack: noPictureText
         default: videoFailedText
         }
+    }
+}
+
+extension VINCandidate {
+    /// A read the report may load by itself: it passes its check digit as read, or only an O, I or Q had to
+    /// become a digit (those letters never occur in a VIN) and the same read came up in at least two frames.
+    /// Swapped letters and check-digit guesses always wait for the mechanic.
+    var isLoadable: Bool {
+        tier <= .textValid || (tier == .textValidAfterOIQMapping && seenInFrames >= 2)
     }
 }
 

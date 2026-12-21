@@ -871,6 +871,30 @@ struct AutomaticVINSearchTests {
         }
     }
 
+    @Test func anOIQMappedReadSeenInSeveralFramesIsLoaded() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let steady = VINCandidate(
+            vin: honda, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), seenInFrames: 3, confidence: 0.9)
+        let model = try await searched([steady], in: folder)
+        #expect(model.cardLine == .found)
+        #expect(model.takeVINToLoad() == honda)
+
+        let once = VINCandidate(
+            vin: honda, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), seenInFrames: 1, confidence: 0.9)
+        let single = try await searched([once], in: folder)
+        #expect(single.cardLine == .needsChecking, "One frame is not enough")
+        #expect(single.takeVINToLoad() == nil)
+
+        let rival = try await searched([steady, candidate(otherVIN, .textValid)], in: folder)
+        #expect(rival.takeVINToLoad() == nil, "A second VIN is left to the mechanic")
+
+        let swapped = VINCandidate(
+            vin: honda, tier: .textValidAfterOneSwap, source: .video(seconds: 1.5), seenInFrames: 5, confidence: 0.9)
+        let swap = try await searched([swapped], in: folder)
+        #expect(swap.takeVINToLoad() == nil, "A swapped letter always waits")
+    }
+
     @Test func aCheckDigitGuessBesideTheCleanReadIsIgnored() async throws {
         let folder = ScratchFolder()
         defer { folder.cleanUp() }

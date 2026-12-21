@@ -139,7 +139,7 @@ A finished run opened its report but never searched. Cause (reproduced in the si
 
 ## M2: auto-load of a clean VIN from the video (branch m2-auto-vin-fix), phone checklist
 Owner approved 2026-12-21 (reverses the earlier "never auto-fill / auto look-up" rule for clean reads only).
-Rule: the video gave exactly one VIN that passes its check digit as read (barcode, or text with no letter changes), and no other read except plain check-digit guesses disagrees. Then the report fills the VIN and looks it up (NHTSA) as if typed, and the card says "VIN read from the video. Check it against the car."
+Rule: the video gave exactly one VIN that passes its check digit as read (barcode, text with no letter changes, or text where only O/I/Q became a digit and the same read showed in at least two frames), and no other read except plain check-digit guesses disagrees. Swapped-letter reads always wait for the mechanic. Then the report fills the VIN and looks it up (NHTSA) as if typed, and the card says "VIN read from the video. Check it against the car."
 1. A clip that shows one clean plate or barcode: after the run finishes, the vehicle card fills in by itself (make, model, year, recalls) with the "read from the video" note.
 2. A clip where the only read needs checking (swapped letters, or a check digit that does not match): no look-up; the card says "A VIN was found in the video but needs checking. Tap to review."
 3. A clip with two different clean VINs, or a clean one beside a swapped read: no look-up; "VIN found in video. Tap to review."
@@ -147,4 +147,7 @@ Rule: the video gave exactly one VIN that passes its check digit as read (barcod
 5. If the look-up cannot reach NHTSA (airplane mode): the VIN stays in the card with the usual "couldn't check" state and Retry.
 6. If the loaded car is wrong: open "View or edit vehicle", pick another candidate or type the right VIN.
 Automated: unit tests for the rule (AutomaticVINSearchTests), UI tests `testAFinishedRunLoadsOneCleanVINByItself` and `testAFinishedRunWithAVINThatNeedsCheckingSaysSo` (fixtures run-finishes-clean, run-finishes-check).
+
+### First phone try of the auto-load (2026-12-21): found but not looked up
+The plate in the owner's clip is read only as `textValidAfterOIQMapping` (checked with the harness on the phone's own copy of the clip: three consecutive samples at 1.2 to 1.8 s, nothing else). The first version of the rule counted only barcode and plain-text reads as clean, so this plate went to "needs checking". The rule now also accepts an O/I/Q-mapped read seen in two or more frames (letters O, I and Q never occur in a VIN, so the mapping is forced, and the check digit still has to pass).
 
