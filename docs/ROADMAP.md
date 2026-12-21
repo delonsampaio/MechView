@@ -37,7 +37,7 @@ Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentPr
 - [ ] Purpose-built bay camera UI: flashlight toggle, pause/resume, live mic audio meter for noisy bays
 - [ ] Technician Draft Editor: edit AI summaries, override Red/Yellow/Green severity, scrub ±2 s to pick a sharper still frame, manually drag/adjust arrows or add callouts, mute/trim the clip
 - [x] Typed-VIN entry -> NHTSA vPIC decode + model-level NHTSA recalls on the report (slice 1, branch `m2-vehicle`, design in `docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md`)
-- [x] VIN from a photo or the walkaround video (slice 1b, branch `m2-vin-capture`: on-device Apple Vision, ranked check-digit-validated candidates, "Scan VIN" menu; real-phone checks pending, see `docs/VALIDATION.md`)
+- [x] VIN from a photo or the walkaround video (slice 1b, branch `m2-vin-capture`: on-device Apple Vision, ranked check-digit-validated candidates, "Scan VIN" menu; phone checks: photo, barcode and video VIN read OK 2026-12-20; glare/library/denied/dark-mode checks still open, see `docs/VALIDATION.md`)
 - [ ] Live camera VIN scanner (VisionKit DataScanner, optional) and license plates (no free lookup source)
 - [ ] Automatic VIN search: after a report finishes, search the original video for a VIN in the background and show a "VIN found in video, tap to review" prompt (same confirm step; never auto-fills). The manual "Find VIN in video" stays, since it is still useful after the fact. Owner approved doing this after the phone tests of slice 1b.
 - [ ] Report photo viewer: tap a finding photo to open it full screen with pinch/double-tap zoom and pan, toggle the arrow on and off (raw frame is kept), swipe between findings, optional sharper frame re-read from the original 4K video
