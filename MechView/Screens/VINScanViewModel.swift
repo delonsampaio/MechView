@@ -188,6 +188,34 @@ final class VINScanViewModel {
         }
     }
 
+    // MARK: Automatic search and the report's vehicle card
+
+    nonisolated static let searchingLineText = "Searching the video for a VIN\u{2026}"
+    nonisolated static let foundLineText = "VIN found in video. Tap to review."
+
+    /// What the report's vehicle card says about the search.
+    enum CardLine: Equatable {
+        case searching
+        case found
+    }
+
+    /// `nil` when there is nothing to say: no search, no result, a failure, or only check-digit guesses.
+    var cardLine: CardLine? {
+        switch phase {
+        case .searchingVideo: .searching
+        case .results where candidates.contains(where: { $0.tier != .checksumMismatchNearVIN }): .found
+        case .idle, .reading, .results, .noResult, .failed: nil
+        }
+    }
+
+    /// The search that starts by itself when a finished run's report opens. Runs only for an untouched model
+    /// (nothing running, no results to replace), a run without a saved VIN, and a run with its original video.
+    /// It never picks, fills in or looks anything up.
+    func searchVideoAutomatically(hasSavedVIN: Bool) async {
+        guard !hasSavedVIN, phase == .idle, candidates.isEmpty, canFindInVideo else { return }
+        await findInVideo()
+    }
+
     // MARK: Camera
 
     /// `true` when the camera may be presented now. Asks the system once when the user was never asked;
