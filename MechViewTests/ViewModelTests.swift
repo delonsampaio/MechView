@@ -712,6 +712,12 @@ struct ViewModelTests {
         #expect(RootNavigation.pushingReport(id, onto: [.report(other)], replacing: nil) == [.report(other), .report(id)])
     }
 
+    @Test func theBuildStampNamesTheVersionAndTheBuildTime() {
+        let text = BuildInfo.text
+        #expect(text.hasPrefix("Version "))
+        #expect(text.contains("built"), "Two installs of the same version are told apart by their build time")
+    }
+
     @MainActor
     @Test func aFinishedRunIsFreshUntilItsReportTakesTheSearch() {
         let tracker = FreshRuns()

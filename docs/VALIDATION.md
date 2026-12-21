@@ -139,7 +139,7 @@ A finished run opened its report but never searched. Cause (reproduced in the si
 
 ## M2: auto-load of a clean VIN from the video (branch m2-auto-vin-fix), phone checklist
 Owner approved 2026-12-21 (reverses the earlier "never auto-fill / auto look-up" rule for clean reads only).
-Rule: the video gave exactly one VIN that passes its check digit as read (barcode, text with no letter changes, or text where only O/I/Q became a digit and the same read showed in at least two frames), and no other read except plain check-digit guesses disagrees. Swapped-letter reads always wait for the mechanic. Then the report fills the VIN and looks it up (NHTSA) as if typed, and the card says "VIN read from the video. Check it against the car."
+Rule: the video gave exactly one VIN that passes its check digit as read (barcode, text with no letter changes, or text where only O/I/Q became a digit and the model-year character, position 10, is one a VIN can have: not I, O, Q, U, Z or 0), and no other read except plain check-digit guesses disagrees. Swapped-letter reads always wait for the mechanic. Then the report fills the VIN and looks it up (NHTSA) as if typed, and the card says "VIN read from the video. Check it against the car."
 1. A clip that shows one clean plate or barcode: after the run finishes, the vehicle card fills in by itself (make, model, year, recalls) with the "read from the video" note.
 2. A clip where the only read needs checking (swapped letters, or a check digit that does not match): no look-up; the card says "A VIN was found in the video but needs checking. Tap to review."
 3. A clip with two different clean VINs, or a clean one beside a swapped read: no look-up; "VIN found in video. Tap to review."
@@ -150,4 +150,7 @@ Automated: unit tests for the rule (AutomaticVINSearchTests), UI tests `testAFin
 
 ### First phone try of the auto-load (2026-12-21): found but not looked up
 The plate in the owner's clip is read only as `textValidAfterOIQMapping` (checked with the harness on the phone's own copy of the clip: three consecutive samples at 1.2 to 1.8 s, nothing else). The first version of the rule counted only barcode and plain-text reads as clean, so this plate went to "needs checking". The rule now also accepts an O/I/Q-mapped read seen in two or more frames (letters O, I and Q never occur in a VIN, so the mapping is forced, and the check digit still has to pass).
+
+### Second phone try (2026-12-21): still "check characters"
+The two-frame rule failed on the phone: the same clip gives the same plate read in 3 frames in the simulator but in only 1 frame on the phone (checked by running the search test on the phone itself against the app's saved copy of the clip). A frame count is therefore not a reliable guard. The rule now uses the VIN's own structure instead: an O/I/Q-mapped read must have a possible model-year character (ISO 3779 position 10), and the check digit must pass. On the phone, with the real clip, the read is now loadable. The Home screen also shows "Version 1.0 (1) built <date, time>" so an install can be told apart from an older one.
 

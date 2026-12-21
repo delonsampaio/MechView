@@ -17,12 +17,19 @@ struct HomeView: View {
             if let problem = model.keyProblem {
                 Section { KeyBanner(message: problem) }
             }
-            ForEach(model.rows) { row in
-                NavigationLink(value: row.route) {
-                    RunRowView(row: row)
+            Section {
+                ForEach(model.rows) { row in
+                    NavigationLink(value: row.route) {
+                        RunRowView(row: row)
+                    }
+                    .frame(minHeight: 56)
+                    .accessibilityIdentifier("home.runRow")
                 }
-                .frame(minHeight: 56)
-                .accessibilityIdentifier("home.runRow")
+            } footer: {
+                Text(BuildInfo.text)
+                    .font(.caption2)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("home.buildStamp")
             }
         }
         .overlay {

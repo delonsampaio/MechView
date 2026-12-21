@@ -871,27 +871,39 @@ struct AutomaticVINSearchTests {
         }
     }
 
-    @Test func anOIQMappedReadSeenInSeveralFramesIsLoaded() async throws {
+    @Test func anOIQMappedReadWithAPossibleYearIsLoadedWhateverTheFrameCount() async throws {
         let folder = ScratchFolder()
         defer { folder.cleanUp() }
-        let steady = VINCandidate(
-            vin: honda, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), seenInFrames: 3, confidence: 0.9)
-        let model = try await searched([steady], in: folder)
-        #expect(model.cardLine == .found)
-        #expect(model.takeVINToLoad() == honda)
+        for frames in [1, 3] {
+            let read = VINCandidate(
+                vin: honda, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), seenInFrames: frames,
+                confidence: 0.9)
+            let model = try await searched([read], in: folder)
+            #expect(model.cardLine == .found, "frames \(frames)")
+            #expect(model.takeVINToLoad() == honda, "frames \(frames)")
+        }
+    }
 
-        let once = VINCandidate(
-            vin: honda, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), seenInFrames: 1, confidence: 0.9)
-        let single = try await searched([once], in: folder)
-        #expect(single.cardLine == .needsChecking, "One frame is not enough")
-        #expect(single.takeVINToLoad() == nil)
+    @Test func anOIQMappedReadWithAnImpossibleYearWaits() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        // Position 10 is the model year; I, O, Q, U, Z and 0 never occur there.
+        for year in ["U", "Z", "0", "I", "O", "Q"] {
+            let vin = "1HGCM8263" + year + "A004352"
+            let read = VINCandidate(vin: vin, tier: .textValidAfterOIQMapping, source: .video(seconds: 1.5), confidence: 0.9)
+            let model = try await searched([read], in: folder)
+            #expect(model.takeVINToLoad() == nil, "year \(year)")
+            #expect(model.cardLine == .needsChecking, "year \(year)")
+        }
+    }
 
-        let rival = try await searched([steady, candidate(otherVIN, .textValid)], in: folder)
+    @Test func aRivalOrSwappedReadStillBlocksAnOIQMappedLoad() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let mapped = candidate(honda, .textValidAfterOIQMapping)
+        let rival = try await searched([mapped, candidate(otherVIN, .textValid)], in: folder)
         #expect(rival.takeVINToLoad() == nil, "A second VIN is left to the mechanic")
-
-        let swapped = VINCandidate(
-            vin: honda, tier: .textValidAfterOneSwap, source: .video(seconds: 1.5), seenInFrames: 5, confidence: 0.9)
-        let swap = try await searched([swapped], in: folder)
+        let swap = try await searched([candidate(honda, .textValidAfterOneSwap)], in: folder)
         #expect(swap.takeVINToLoad() == nil, "A swapped letter always waits")
     }
 
@@ -908,7 +920,7 @@ struct AutomaticVINSearchTests {
         defer { folder.cleanUp() }
         let cases: [[VINCandidate]] = [
             [candidate(otherVIN, .textValidAfterOneSwap)],
-            [candidate(otherVIN, .textValidAfterOIQMapping)],
+            [candidate("1HGCM8263UA004352", .textValidAfterOIQMapping)],
             [candidate(otherVIN, .checksumMismatchNearVIN)],
             [candidate(honda, .textValid), candidate(otherVIN, .textValid)],
             [candidate(honda, .barcodeValid), candidate(otherVIN, .textValidAfterOneSwap)],
@@ -927,7 +939,7 @@ struct AutomaticVINSearchTests {
         defer { folder.cleanUp() }
         let swapped = try await searched([candidate(otherVIN, .textValidAfterOneSwap)], in: folder)
         #expect(swapped.cardLine == .needsChecking)
-        let mapped = try await searched([candidate(otherVIN, .textValidAfterOIQMapping)], in: folder)
+        let mapped = try await searched([candidate("1HGCM8263UA004352", .textValidAfterOIQMapping)], in: folder)
         #expect(mapped.cardLine == .needsChecking)
         let mismatch = try await searched([candidate(otherVIN, .checksumMismatchNearVIN)], in: folder)
         #expect(mismatch.cardLine == .needsChecking)

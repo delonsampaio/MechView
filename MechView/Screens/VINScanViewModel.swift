@@ -224,8 +224,8 @@ final class VINScanViewModel {
     }
 
     /// The one VIN to load by itself: the video gave exactly one VIN that passes its check digit as read (a
-    /// barcode, text with no letter changes, or text where only O, I or Q became 0, 1 or 0 and the same read
-    /// showed in at least two frames), and no other read that is not a plain check-digit guess
+    /// barcode, text with no letter changes, or text where only O, I or Q became a digit and the model-year
+    /// character is possible), and no other read that is not a plain check-digit guess
     /// disagrees with it. Two clean VINs, or a clean one beside a swapped read, are left to the mechanic.
     private var cleanVideoVIN: String? {
         guard phase == .results else { return nil }
@@ -406,10 +406,19 @@ final class VINScanViewModel {
 
 extension VINCandidate {
     /// A read the report may load by itself: it passes its check digit as read, or only an O, I or Q had to
-    /// become a digit (those letters never occur in a VIN) and the same read came up in at least two frames.
-    /// Swapped letters and check-digit guesses always wait for the mechanic.
+    /// become a digit (those letters never occur in a VIN) and the model-year character is one a real VIN can
+    /// have (never I, O, Q, U, Z or 0). Swapped letters and check-digit guesses always wait for the mechanic.
+    /// How many frames showed the read is not used: the phone's text recognition finds fewer frames than the
+    /// simulator's on the same clip.
     var isLoadable: Bool {
-        tier <= .textValid || (tier == .textValidAfterOIQMapping && seenInFrames >= 2)
+        tier <= .textValid || (tier == .textValidAfterOIQMapping && hasPlausibleYearCharacter)
+    }
+
+    /// Position 10 of a VIN is the model year: 1-9 or a letter other than I, O, Q, U, Z.
+    var hasPlausibleYearCharacter: Bool {
+        let characters = Array(vin)
+        guard characters.count == 17 else { return false }
+        return !"IOQUZ0".contains(characters[9])
     }
 }
 
