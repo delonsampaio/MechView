@@ -71,6 +71,10 @@ struct ReportView: View {
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            // Consumed at the first load attempt, so a report left early or one that fails to load is never
+            // searched later from Home. The value read here is what this run of the task acts on.
+            let fresh = searchesForVINOnOpen
+            if fresh { onAutoSearchStarted() }
             let current = vehicle ?? makeVehicleModel()
             vehicle = current
             let source = scanSource ?? RunScanSource(runID: model.runID, store: store, makeScanModel: makeScanModel)
@@ -86,8 +90,9 @@ struct ReportView: View {
             await report
             await scanInfo
             // A run that just finished: search its video for a VIN once. Results wait in memory for review.
-            if searchesForVINOnOpen, model.phase == .loaded, !Task.isCancelled, let scan = source.scan {
-                onAutoSearchStarted()
+            if VINScanViewModel.shouldSearchAutomatically(
+                fresh: fresh, reportLoaded: model.phase == .loaded, cancelled: Task.isCancelled),
+               let scan = source.scan {
                 await scan.searchVideoAutomatically(hasSavedVIN: current.savedVIN != nil)
             }
         }

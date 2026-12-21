@@ -17,6 +17,10 @@ struct VehicleReportCard: View {
                 .font(.headline)
             summary
             searchLine
+                .onChange(of: scan?.cardLine) { _, line in
+                    // VoiceOver hears the result without having to find the line.
+                    if line == .found { AccessibilityNotification.Announcement(VINScanViewModel.foundLineText).post() }
+                }
             if vehicle.phase == .checking {
                 HStack(spacing: 8) {
                     ProgressView()

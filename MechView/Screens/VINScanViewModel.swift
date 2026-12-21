@@ -199,13 +199,22 @@ final class VINScanViewModel {
         case found
     }
 
-    /// `nil` when there is nothing to say: no search, no result, a failure, or only check-digit guesses.
+    /// `nil` when there is nothing to say: no search, no result, a failure, or only check-digit guesses. The
+    /// line says "in video", so only candidates read from the video count (a photo scan's results are not
+    /// announced on the card).
     var cardLine: CardLine? {
         switch phase {
         case .searchingVideo: .searching
-        case .results where candidates.contains(where: { $0.tier != .checksumMismatchNearVIN }): .found
+        case .results where candidates.contains(where: { $0.tier != .checksumMismatchNearVIN && $0.source.isVideo }):
+            .found
         case .idle, .reading, .results, .noResult, .failed: nil
         }
+    }
+
+    /// Whether a report that just opened starts the automatic search: only a run that just finished, once its
+    /// report has loaded, and not when the screen's task was cancelled (the mechanic already left).
+    nonisolated static func shouldSearchAutomatically(fresh: Bool, reportLoaded: Bool, cancelled: Bool) -> Bool {
+        fresh && reportLoaded && !cancelled
     }
 
     /// The search that starts by itself when a finished run's report opens. Runs only for an untouched model
@@ -358,5 +367,11 @@ final class VINScanViewModel {
         case MediaError.noVideoTrack: noPictureText
         default: videoFailedText
         }
+    }
+}
+
+extension VINCandidate.Source {
+    var isVideo: Bool {
+        if case .video = self { true } else { false }
     }
 }

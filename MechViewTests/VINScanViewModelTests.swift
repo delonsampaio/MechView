@@ -843,6 +843,22 @@ struct AutomaticVINSearchTests {
         #expect(mixed.cardLine == .found)
     }
 
+    @Test func aPhotoScanIsNotAnnouncedAsFoundInVideo() async throws {
+        let model = makeModel(reader: ScanReader(items: textItems("VIN \(honda)")))
+        await model.scan(data: photoData())
+        #expect(model.phase == .results)
+        #expect(model.candidates.first?.source == .photo)
+        #expect(model.cardLine == nil)
+    }
+
+    @Test func theTriggerNeedsAFreshRunALoadedReportAndAnUncancelledTask() {
+        let start = VINScanViewModel.shouldSearchAutomatically
+        #expect(start(true, true, false))
+        #expect(!start(false, true, false), "A report opened from Home never searches by itself")
+        #expect(!start(true, false, false), "A report that failed to load does not")
+        #expect(!start(true, true, true), "Neither does one the mechanic already left")
+    }
+
     @Test func cancellingDuringTheSearchPublishesNothing() async throws {
         let folder = ScratchFolder()
         defer { folder.cleanUp() }
