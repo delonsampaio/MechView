@@ -1,0 +1,299 @@
+import MechViewKit
+import PhotosUI
+import SwiftUI
+import UIKit
+
+/// "Scan VIN" in the vehicle sheet: the menu, the camera message, the progress or empty/failure line and the
+/// candidate rows. Picking a candidate only fills the VIN field (`onPick`); the mechanic still taps Look up.
+struct VINScanSection: View {
+    let scan: VINScanViewModel
+    /// Receives the picked VIN (the sheet puts it in the field).
+    let onPick: (String) -> Void
+
+    @State private var showsCamera = false
+    @State private var showsPhotoPicker = false
+    @State private var pickerItem: PhotosPickerItem?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static let cameraDeniedText = "Camera access is off for MechView. Turn it on in Settings to take a photo of the VIN."
+    static let cameraRestrictedText = "The camera is restricted on this device. You can still choose a photo, or type the VIN."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            menu
+            cameraMessage
+            status
+            candidatesList
+        }
+        .fullScreenCover(isPresented: $showsCamera) {
+            CameraPicker(
+                onCapture: { image in
+                    showsCamera = false
+                    Task { await scan.scan(camera: image) }
+                },
+                onCancel: { showsCamera = false }
+            )
+            .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $showsPhotoPicker, selection: $pickerItem, matching: .images)
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            pickerItem = nil
+            Task { await scan.scan(pickerItem: item) }
+        }
+        // Back from the Settings app: the permission may have changed.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { scan.refreshCameraAccess() }
+        }
+    }
+
+    // MARK: Menu
+
+    private var menu: some View {
+        Menu {
+            if scan.cameraAccess == .available || scan.cameraAccess == .notDetermined {
+                Button {
+                    takePhoto()
+                } label: {
+                    Label("Take a photo", systemImage: "camera")
+                }
+                .accessibilityIdentifier("vehicle.scanTakePhoto")
+            }
+            Button {
+                showsPhotoPicker = true
+            } label: {
+                Label("Choose a photo", systemImage: "photo.on.rectangle")
+            }
+            .accessibilityIdentifier("vehicle.scanChoosePhoto")
+            if scan.canFindInVideo {
+                Button {
+                    Task { await scan.findInVideo() }
+                } label: {
+                    Label("Find VIN in video", systemImage: "film")
+                }
+                .accessibilityIdentifier("vehicle.scanFindInVideo")
+            }
+        } label: {
+            Label("Scan VIN", systemImage: "camera.viewfinder")
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .disabled(scan.isBusy)
+        .accessibilityIdentifier("vehicle.scanMenu")
+    }
+
+    /// Asks for the permission when needed, and presents the camera only when it exists and was allowed.
+    private func takePhoto() {
+        Task {
+            if await scan.requestCameraIfNeeded(), UIImagePickerController.isSourceTypeAvailable(.camera) {
+                showsCamera = true
+            }
+        }
+    }
+
+    /// A `Menu` cannot host a link, so a refused camera is explained in a row under it.
+    @ViewBuilder
+    private var cameraMessage: some View {
+        if scan.cameraAccess == .denied || scan.cameraAccess == .restricted {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(scan.cameraAccess == .denied ? Self.cameraDeniedText : Self.cameraRestrictedText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("Open Settings", destination: url)
+                        .font(.footnote.weight(.semibold))
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("vehicle.scanCameraDenied")
+        }
+    }
+
+    // MARK: Status
+
+    @ViewBuilder
+    private var status: some View {
+        switch scan.phase {
+        case .reading:
+            progressRow("Reading photo\u{2026}")
+        case .searchingVideo(let done, let total):
+            progressRow(total > 0 ? "Searching video\u{2026} \(done) of \(total)" : "Searching video\u{2026}")
+        case .noResult:
+            Label(VINScanViewModel.noResultText, systemImage: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("vehicle.scanEmpty")
+        case .failed(let text):
+            Label(text, systemImage: "xmark.octagon.fill")
+                .font(.subheadline)
+                .foregroundStyle(VehicleStyle.errorText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("vehicle.scanError")
+        case .idle, .results:
+            EmptyView()
+        }
+    }
+
+    /// Side by side normally; stacked at accessibility sizes so nothing truncates.
+    private func progressRow(_ text: String) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(text)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("vehicle.scanProgress")
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Button {
+                scan.cancel()
+            } label: {
+                // Inside the label, so the whole 44 pt is the tap target.
+                Text("Cancel").frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("vehicle.scanCancel")
+        }
+    }
+
+    // MARK: Candidates
+
+    @ViewBuilder
+    private var candidatesList: some View {
+        if !scan.candidates.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Possible VINs. Tap one to use it.")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(scan.candidates) { candidate in
+                    VINCandidateRow(candidate: candidate) { choose(candidate) }
+                }
+            }
+        }
+    }
+
+    /// Fills the field and clears the list, keeping the verify note the pick set.
+    private func choose(_ candidate: VINCandidate) {
+        let vin = scan.pick(candidate)
+        let note = scan.verifyNote
+        scan.reset()
+        scan.verifyNote = note
+        onPick(vin)
+    }
+}
+
+// MARK: - Candidate row
+
+/// One candidate: the VIN, where it was seen, and what the mechanic must check. One accessibility element
+/// group per row; the button inside is at least 44 pt tall.
+struct VINCandidateRow: View {
+    let candidate: VINCandidate
+    let onTap: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static let verifyBadgeText = "Verify characters"
+    static let mismatchBadgeText = "Checksum doesn't match: confirm manually"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: onTap) {
+                VStack(alignment: .leading, spacing: 4) {
+                    groupedVIN
+                    Text(Self.sourceText(for: candidate))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("VIN \(Self.spelled(candidate.vin)), \(Self.sourceText(for: candidate))")
+            .accessibilityHint("Puts this VIN in the field")
+            if candidate.needsVerification {
+                badge(Self.verifyBadgeText)
+            }
+            if candidate.checksumMismatch {
+                badge(Self.mismatchBadgeText)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("vehicle.scanCandidate")
+    }
+
+    private func badge(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(VehicleStyle.warningText)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("vehicle.scanVerifyBadge")
+    }
+
+    /// WMI (3) · VDS (6) · VIS (8). Side by side normally; one per line at accessibility sizes. A string that
+    /// is not 17 characters is shown as is.
+    @ViewBuilder
+    private var groupedVIN: some View {
+        let parts = Self.groups(of: candidate.vin)
+        if parts.count == 3 {
+            let stacked = typeSize.isAccessibilitySize
+            let layout = stacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                    if index > 0, !stacked { Text("\u{00B7}").foregroundStyle(.secondary) }
+                    Text(part)
+                }
+            }
+            .font(.system(.body, design: .monospaced).weight(.semibold))
+        } else {
+            Text(candidate.vin)
+                .font(.system(.body, design: .monospaced).weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Pure helpers
+
+    /// `[WMI, VDS, VIS]` for a 17-character VIN, else `[vin]`.
+    static func groups(of vin: String) -> [String] {
+        guard vin.count == 17 else { return [vin] }
+        let characters = Array(vin)
+        return [String(characters[0..<3]), String(characters[3..<9]), String(characters[9..<17])]
+    }
+
+    /// "Barcode", "Photo", "Video 0:04" (a barcode read in a video says both).
+    static func sourceText(for candidate: VINCandidate) -> String {
+        switch candidate.source {
+        case .photo:
+            return candidate.isBarcode ? "Barcode" : "Photo"
+        case .video(let seconds):
+            let video = "Video \(clock(seconds))"
+            return candidate.isBarcode ? "Barcode \u{00B7} \(video)" : video
+        }
+    }
+
+    /// m:ss, rounded to the nearest second.
+    static func clock(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds.rounded()))
+        return "\(whole / 60):" + (whole % 60 < 10 ? "0" : "") + "\(whole % 60)"
+    }
+
+    /// One character at a time, so VoiceOver does not read a VIN as a word.
+    static func spelled(_ vin: String) -> String {
+        vin.map(String.init).joined(separator: " ")
+    }
+}

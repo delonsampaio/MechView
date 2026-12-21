@@ -374,3 +374,24 @@ Act as a read-only researcher. First read @GEMINI.md and follow its rules, then 
 
 Keep the answer under 1000 words, ordered by importance, with URLs.
 ```
+
+---
+
+## Prompt 13 — Plan review: M2 slice 1b (VIN from a photo or the walkaround video) [FOR VS CODE GEMINI]
+**Model: Carbon** (implementation plan review).
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read the approved design @docs/superpowers/specs/2026-12-19-m2-vin-capture-design.md and the implementation plan @docs/superpowers/plans/2026-12-19-m2-vin-capture.md. Also skim @CLAUDE.md and the existing code the plan extends: @MechViewKit/Sources/MechViewKit/Vehicle/VIN.swift, @MechView/Media/FrameExtractor.swift, @MechView/Screens/VehicleViewModel.swift, @MechView/Screens/VehicleSheet.swift, @MechView/Screens/RootView.swift, @MechView/App/AppEnvironment.swift, @Config/Info.plist.
+
+Review the PLAN (no code exists yet). Findings ordered by severity, each citing the plan task/step:
+1. Missing or wrong tasks: does every design requirement have a task and a test? Ordering or dependency mistakes, type or signature inconsistencies between tasks?
+2. Extraction correctness: the tier rules, the O/I/Q mapping and the "at most one S/5, B/8, Z/2 swap" rule: any way a wrong VIN could still be presented as certain, or a non-VIN barcode become a candidate? Is the 18-character leading-"I" handling and the 17-window scan sound? Are there ranking bugs (a swapped candidate outranking an unmodified valid one, frame-count merging)?
+3. Vision and AVFoundation specifics for iOS 18+ Swift 6: is `request.perform(on: CGImage, orientation:)` the right call, thread/actor use (`@concurrent`/actor), `AVAssetImageGenerator.images(for:)` usage with tolerances and `appliesPreferredTrackTransform` on a 4K portrait HEVC/H.264 .mov with rotation metadata, memory behaviour over up to 240 frames, the frame-step cap logic, cancellation. Mark unverified claims.
+4. Privacy: any path where an image, frame, barcode payload or OCR text could be persisted, logged, put in an error string or accessibility label, or left in temp files (PhotosPicker/camera temp files, `UIImagePickerController` temp images)? Does the test plan prove it?
+5. Camera and simulator safety: `UIImagePickerController` guards, permission states, the Info.plist key (is `Config/Info.plist` the right place given how this project builds its Info.plist?), PhotosPicker loading Data for HEIC/Live Photos.
+6. SwiftUI/concurrency design of `VINScanViewModel` and the sheet: double-tap and cancel races, the sheet being dismissed mid-scan, phase stuck states, ownership of the scan Task, wiring the original video URL and duration from the store.
+7. Test strategy: tests that cannot fail, simulator limits for Vision tests (is running real Vision in the simulator reliable?), gaps.
+8. Anything over-built, or anything that would make the next M2 items (Technician Draft Editor, vehicle history, PDF) harder.
+
+Mark any claim about Apple behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or later-milestone features as tasks. Keep the answer under 800 words.
+```

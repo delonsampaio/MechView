@@ -93,3 +93,35 @@ Run by the controller with a throwaway executable that links the real `MechViewK
 Also confirmed live: the `*` wildcard encoded as `%2A` is accepted by vPIC; a non-matching model on recallsByVehicle returns HTTP 400 with an empty `results` body; the recall-catalog endpoint lists duplicate model names. App-level checks: UI test `vehicle-ready` fixture (screenshot reviewed), 10 UI tests pass, Release build contains no fixture symbols.
 
 Not yet checked: a real VIN from the owner's own vehicle, camera VIN scanning (slice 1b), Dynamic Type at accessibility sizes and VoiceOver on the vehicle sheet.
+
+## 2026-12-19 — M2 slice 1b (VIN from a photo or the walkaround video): simulator results and phone checklist
+
+Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/2026-12-19-m2-vin-capture-design.md`). Simulator evidence: package 329+ tests (extractor), app unit tests 248, UI tests 15, Release build has no fixture symbols.
+
+| Area | Simulator result |
+|---|---|
+| Printed-text reading (real Vision on generated images) | works: a rendered VIN line and an upside-down image are read |
+| Barcode reading (Code 128, PDF417, QR) | NOT testable here: in the iOS 27 simulator every `DetectBarcodesRequest` throws "Failed to create barcode detector" (the same generated images decode on macOS Vision). Four tests are `.disabled` with that message. The reader falls back to text-only and logs one fixed fault line in that case |
+| Code 39 and Data Matrix (door-jamb stickers) | no CoreImage generator: phone only |
+| Video search | tested with generated videos (text in some frames, rotation metadata, 3600 s step cap <= 240 frames, cancellation, early-exit rules); one frame decoded at a time |
+| Camera, permission prompt, Settings link, system photo picker | not testable in the simulator |
+
+**Phone checklist (owner):**
+1. Door-jamb sticker: take a close photo with "Take a photo of the VIN" (accept the camera permission prompt). Expect a "Barcode" candidate at the top.
+2. Windshield-base plate through the glass (glare): expect a "Photo" candidate, possibly with "Verify characters".
+3. "Choose a photo" with a VIN photo from the Photos library (also try a HEIC / Live Photo).
+4. "Find VIN in the walkaround video" on a report whose clip shows the sticker or plate for a couple of seconds.
+5. Deny the camera permission in Settings, reopen the sheet: expect the message with the Settings link.
+6. Look at the new rows in Dark Mode and at a large text size (Settings > Accessibility > Display & Text Size > Larger Text).
+7. In Console (Mac, filter `VINReader`), check you do NOT see "Barcode detector unavailable; reading text only." during a sticker photo: if you do, barcode reading is broken on the phone and I need to know.
+8. Tell me the outcomes without pasting any VIN.
+
+## M2 slice 1b: owner phone results (2026-12-20)
+- Plate photo: VIN found. Door-jamb sticker photo: VIN found. Door-jamb sticker in a walkaround clip: VIN found.
+- Plate in a walkaround clip (plate in view about 1-2 s, at the start): MISSED with 1 frame/s sampling.
+- Diagnosis (clip copied to the Mac, Vision run frame by frame, counts only, no VIN printed): in most frames Vision read the VIN with 1-3 extra letters attached (token of 18-21 characters, no space), which the exact-17 token rule rejects. Clean 17-character reads existed only between about 1.2 s and 1.8 s, which 0/1/2 s sampling stepped over. The 2560 px frame cap was not the cause (same reads at 2560 and at full 4K).
+- Fix: sample every 0.25 s in the first and last 3 s, every 0.5 s in between, still capped at 240 frames (VideoVINFinder.sampleTimes). The plate appears as a "Verify characters" candidate because Vision reads 0 as O.
+- Not built, parked: trimming up to 3 stray characters from the ends of a long token when the remaining 17 pass the check digit (would be "Verify characters" only). Revisit if the plate still fails on the phone.
+- Owner retest after the fix (same day): barcode read fine from a photo and from video, and the Console log (filter excluded, full paste reviewed) had no "Barcode detector unavailable" line, so barcode detection works on the real phone. The plate VIN now comes out of the video.
+- Console paste otherwise showed only system noise (UIKit layout/animation warnings, XPC/LaunchServices messages) plus one `api.nhtsa.gov` connection that was dropped mid-handshake (QUIC fallback / cancelled flow); no app error text.
+- Owner phone checks, rest of the list (2026-12-20): the plate photo already had glare and still read; a library photo that was a Live Photo read fine; camera permission flow worked (allow path; the denied-message path was not separately reported); Dark Mode text looks fine. Large-text (accessibility size) check not reported.

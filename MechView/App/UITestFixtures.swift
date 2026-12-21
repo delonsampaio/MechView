@@ -1,6 +1,7 @@
 #if DEBUG
 import CoreGraphics
 import Foundation
+import ImageIO
 import MechViewKit
 import UIKit
 
@@ -27,6 +28,11 @@ enum UITestFixture: String, Sendable {
     case keyMissing = "key-missing"
     /// The mixed report, plus a vehicle provider that decodes any valid VIN to a BMW X3 with two recalls.
     case vehicleReady = "vehicle-ready"
+    /// The mixed report with a stub original video, a fake VIN reader and video finder (two canned candidates:
+    /// a barcode read and a read that needs checking) and no camera, like the simulator.
+    case vinScanReady = "vin-scan-ready"
+    /// Like `vinScanReady`, but the scan finds nothing.
+    case vinScanEmpty = "vin-scan-empty"
 
     static let launchArgument = "-UITestFixture"
 
@@ -56,8 +62,71 @@ extension AppEnvironment {
             playgroundConfig: playgroundConfig,
             keyProblem: fixture == .keyMissing
                 ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil,
-            vehicleProvider: fixture == .vehicleReady ? ReadyVehicleProvider() : FixtureVehicleProvider())
+            vehicleProvider: fixture.usesReadyVehicleProvider ? ReadyVehicleProvider() : FixtureVehicleProvider(),
+            vinReader: FixtureVINReader(findsVIN: fixture != .vinScanEmpty),
+            videoVINFinder: FixtureVideoVINFinder(candidates: fixture == .vinScanEmpty ? [] : FixtureVINScan.candidates),
+            cameraAccess: FixtureCameraAccess())
     }
+}
+
+private extension UITestFixture {
+    var usesReadyVehicleProvider: Bool {
+        switch self {
+        case .vehicleReady, .vinScanReady, .vinScanEmpty: true
+        default: false
+        }
+    }
+
+    /// The run folder gets a stub original video, so "Find VIN in video" is offered.
+    var hasOriginalVideo: Bool { self == .vinScanReady || self == .vinScanEmpty }
+}
+
+// MARK: - Fake VIN scan
+
+/// What the fake reader and finder return. Never read from an image or a video.
+enum FixtureVINScan {
+    /// A valid VIN read from a barcode (the first row; nothing to check).
+    static let barcodeVIN = "1HGCM82633A004352"
+    /// A VIN that needed one S/5-style swap (the second row; shows "Verify characters").
+    static let swappedVIN = "1M8GDM9AXKP042788"
+
+    static var candidates: [VINCandidate] {
+        [
+            VINCandidate(vin: barcodeVIN, tier: .barcodeValid, source: .video(seconds: 4), confidence: nil),
+            VINCandidate(vin: swappedVIN, tier: .textValidAfterOneSwap, source: .video(seconds: 11), confidence: 0.8),
+        ]
+    }
+}
+
+/// A photo always "contains" the barcode VIN (or nothing, in the empty fixture).
+struct FixtureVINReader: VINReading {
+    let findsVIN: Bool
+
+    func readItems(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [RecognizedItem] {
+        guard findsVIN else { return [] }
+        return [RecognizedItem(kind: .barcode, text: FixtureVINScan.barcodeVIN, confidence: nil, lineIndex: nil)]
+    }
+}
+
+/// Reports a little progress, then answers with the canned candidates.
+struct FixtureVideoVINFinder: VideoVINFinding {
+    let candidates: [VINCandidate]
+
+    func find(
+        in url: URL, durationSeconds: Double, progress: @escaping @Sendable (Int, Int) -> Void
+    ) async throws -> [VINCandidate] {
+        for done in 1...3 {
+            try await Task.sleep(for: .milliseconds(150))
+            progress(done, 3)
+        }
+        return candidates
+    }
+}
+
+/// No camera, like the simulator.
+struct FixtureCameraAccess: CameraAccessChecking {
+    func current() -> CameraAccess { .notAvailable }
+    func requestAccess() async -> Bool { false }
 }
 
 // MARK: - Fake vehicle provider
@@ -201,9 +270,13 @@ enum FixtureBuilder {
             durationSeconds: 95, stage: .rendered, revision: 1)
         do {
             switch fixture {
-            case .reportMixed, .vehicleReady:
+            case .reportMixed, .vehicleReady, .vinScanReady, .vinScanEmpty:
                 let report = try await seed(
                     store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
+                if fixture.hasOriginalVideo {
+                    // A stand-in: only its existence matters, the fake finder never decodes it.
+                    try await store.write(Data(repeating: 0, count: 64), .original(base.originalFileName), run: runID)
+                }
                 return [runID: report]
 
             case .reportEmpty:

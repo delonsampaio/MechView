@@ -606,3 +606,103 @@ Review of [2026-12-19-m2-vehicle-slice1.md](file:///Users/delonsampaio/Desktop/V
   - `EmptyReport…-empty.png` ([ReportView.swift:42,104](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/ReportView.swift#L42)): Uses `24pt` padding vs `16pt` on loaded reports, making the Vehicle card visibly narrower.
   - `VehicleSheet…-vehicle-recalls.png`: The bright blue `"Look up"` button bleeds behind the translucent `"Vehicle"` nav bar when scrolled, reducing header contrast; also ensure `minHeight: 44` on [VehicleSheet.swift:24-28,194-208,377-390](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L194-L208) buttons *(HIG 44pt target: unverified)*.
   - [PlaygroundView.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/PlaygroundView.swift): Appropriately hidden dev tool; no copy changes needed.
+
+## M2 slice 1b research — Prompt 12 (VS Code Gemini, Carbon, 2026-12-19)
+
+Ordered by slice-1b impact and risk. Keep pure candidate extraction/ranking in UIKit-free `MechViewKit` ([VIN.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Vehicle/VIN.swift)) and Vision/AVFoundation behind a `Sendable` protocol in `MechView` ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L56-L63)).
+
+### 1. Vision Framework on iOS 18+ (Q1)
+- **Swift 6 API style:** Use the **iOS 18.0+ Swift-native value-type API** (`DetectBarcodesRequest`, `RecognizeTextRequest`, `ImageRequestHandler`), not legacy `VN*` classes (`VNDetectBarcodesRequest`, `VNRecognizeTextRequest`). These `Sendable` structs use `async throws` and parameter-pack batching: `let (barcodes, texts) = try await ImageRequestHandler(cgImage, orientation: orientation).perform(barcodeReq, textReq)` runs both in one image pass with strongly typed tuple results.
+- **Barcodes (`DetectBarcodesRequest`):** Set `symbologies` (`BarcodeSymbology`) to `[.code39, .code39FullASCII, .code128, .dataMatrix, .pdf417, .qr]` (`.code39Checksum` and `.code39FullASCIIChecksum` exist, though automotive Code 39 VINs usually omit mod-43 barcode checksums). Keep the default `DetectBarcodesRequest.Revision` (legacy: `VNDetectBarcodesRequestRevision3`/`Revision4`). Read `BarcodeObservation.payloadString` and `boundingRegion`.
+- **OCR (`RecognizeTextRequest`):**
+  - `recognitionLevel = .accurate` (`.fast` drops stamped/glare glyphs; use `.fast` only for video pre-filtering).
+  - `usesLanguageCorrection = false`: **must be off** so dictionary models do not mutate alphanumeric VINs into words.
+  - `customWords`: **ignored** whenever `usesLanguageCorrection == false`.
+  - `minimumTextHeightFraction` (renamed from `VNRecognizeTextRequest.minimumTextHeight`, default `0.03125`): set `0.015–0.02`.
+  - `recognitionLanguages = [Locale.Language(identifier: "en-US")]`, `automaticallyDetectsLanguage = false`.
+- **Confidence & boxes:** `observation.topCandidates(3)` returns `[RecognizedText]` with `string`, `confidence` (`0...1`), line `observation.boundingRegion`, and substring `candidate.boundingBox(for: range) -> RectangleObservation?` (lower-left `(0,0)` origin).
+- Docs: https://developer.apple.com/documentation/vision/detectbarcodesrequest, https://developer.apple.com/documentation/vision/barcodesymbology, https://developer.apple.com/documentation/vision/recognizetextrequest, https://developer.apple.com/documentation/vision/recognizedtextobservation, https://developer.apple.com/documentation/vision/recognizedtext, https://developer.apple.com/documentation/vision/imagerequesthandler
+
+### 2. OCR Extraction, Substitutions & Check-Digit Math (Q3)
+- **Windowing:** Normalize per [VIN.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Vehicle/VIN.swift#L17-L37) (uppercase; strip invisibles, spaces, dashes) and scan 17-character windows within each line (plus horizontally adjacent tokens on the same baseline—never across unrelated vertical lines).
+- **Substitution soundness & false positives:**
+  - **`O→0`, `I→1`, `Q→0` before checksum is sound:** `I/O/Q` are illegal in 17-char VINs (49 CFR § 565.13(g)), adding zero false-positive freedom.
+  - **`S↔5`, `B↔8`, `Z↔2` before checksum is unsound combinatorially:** all six are legal VIN characters with distinct mod-11 values. One random 17-char string with position 9 in `{0–9, X}` passes mod-11 at **`1/11 ≈ 9.1%`** (**`1/33 ≈ 3.0%`** across uniform 33-char VIN-alphabet strings). Trying `2^k` swaps (`k = 4` → 16 variants) inflates non-VIN false positives to `1 − (10/11)^16 ≈ 78%` and can "repair" a 2-error VIN into a *wrong* valid-checksum VIN.
+  - **Rule:** Check `O/I/Q`-mapped `topCandidates(3)` first. Allow at most **one** (`1`-edit) `S/5`, `B/8`, `Z/2` swap only when unmodified candidates fail and structural cues hold (e.g., numeric serial tail, 49 CFR § 565.15(d)(3)), flagging it for mechanic confirmation + NHTSA `ErrorCode == "0"` ([2026-12-19-m2-vehicle-slice1-design.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md#L29)).
+- **Jurisdiction:** Mandatory in North America (**49 CFR § 565.15(c)**); optional under **ISO 3779** elsewhere (paywalled ISO 3779 text not browsed: **unverified** directly, confirmed via 49 CFR Part 565).
+- Docs: https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-565
+
+### 3. Real VIN Locations, Barcodes & Prefixes (Q2)
+- **Door-jamb label (49 CFR Part 567):** Mandates printed VIN text, not barcode symbology. OEMs use **1D Code 39** or **2D Data Matrix** (occasionally **QR**/**Code 128**). Many Code 39/AIAG labels encode **18 characters with a leading `"I"`** (import/data-identifier prefix; unambiguous because `"I"` is banned in VINs) or multi-field payloads. *(Paywalled AIAG B-10/OEM specs: **unverified** in public official docs; strip a leading `"I"` on 18-char payloads or extract valid-checksum 17-char tokens).*
+- **Windshield plate (49 CFR § 565.13(e)–(f)):** Stamped/etched text (≥4 mm) behind sloped glass (glare-heavy).
+- **Engine bay & documents:** Stamped metal/VECI hood labels; OCR text plus **PDF417**/**Code 128** barcodes on state titles/registrations.
+- Docs: https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-567
+
+### 4. Top 5 Shop Risks & Confirmation UX (Q8)
+1. **Non-VIN barcodes (tires, parts, dealer tags):** Accept barcode payloads only when a 17-char legal-alphabet token passes `VIN.check == .valid`.
+2. **Windshield glare:** Hint *"Door-jamb sticker works best"*; combine `topCandidates(3)` + crop preview.
+3. **Damaged stickers:** Run barcode + OCR together (`perform(barcodeReq, textReq)`) so surviving text rescues torn bars and vice versa.
+4. **Motion-blurred video:** Read `original.<ext>`, rank ≥2-frame consensus above single-frame hits.
+5. **Pre-1981 (<17 chars) or non-US VINs:** If zero `.valid` hits exist, list 17-char `.checksumMismatch` tokens (especially near `"VIN"`) under *"Unverified checksum — confirm manually"*, feeding slice 1's override + editable `VehicleSheet` ([2026-12-19-m2-vehicle-slice1-design.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md#L52-L62)).
+- **Multi-candidate UI:** Ranked sheet (Barcode `.valid` → exact OCR `.valid` → 1-edit badged *"Verify characters"* → `.checksumMismatch`) showing monospaced `WMI · VDS · VIS`, cropped `boundingRegion` thumbnail, and source (`Barcode`/`Photo`/`Video 0:04`), pre-filling `VehicleSheet`.
+
+### 5. Getting an Image: PhotosPicker, Orientation & Camera (Q4)
+- **`PhotosPicker`:** Use `matching: .images` (includes Live Photos) and `loadTransferable(type: Data.self)` (never `Image.self`, which drops HEIC/EXIF); fall back to `FileRepresentation(importedContentType: .image)` if a Live Photo bundle resists `Data.self`.
+- **EXIF orientation:** `UIImage.cgImage` strips rotation. Read `kCGImagePropertyOrientation` via `CGImageSource` (or map `UIImage.imageOrientation` → `CGImagePropertyOrientation`) into `ImageRequestHandler(..., orientation:)`.
+- **In-app camera:** Wrap **`UIImagePickerController` (`.camera`)** for one-shot photos—minimal code, system focus/flash (save custom `AVCaptureSession` for M2's bay video camera, [ROADMAP.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/ROADMAP.md#L37)). **`VisionKit` `DataScannerViewController`** is **worth adding later as an optional live scanner** (30 fps barcode+text guidance, avoids shutter blur).
+- **Permissions & Simulator:** Add `NSCameraUsageDescription` (*"MechView uses the camera to photograph vehicle VIN labels and record inspection videos."*). In **Simulator**, `UIImagePickerController.isSourceTypeAvailable(.camera)` and `DataScannerViewController.isSupported` return `false` (presenting `.camera` unguarded crashes). Check `AVCaptureDevice.authorizationStatus(for: .video)` too (`isSourceTypeAvailable` stays `true` when denied); on `.denied`/`.restricted`, offer `PhotosPicker`, typing, or `UIApplication.openSettingsURLString`.
+- Docs: https://developer.apple.com/documentation/photosui/photospicker, https://developer.apple.com/documentation/imageio/cgimagepropertyorientation, https://developer.apple.com/documentation/uikit/uiimagepickercontroller, https://developer.apple.com/documentation/visionkit/datascannerviewcontroller, https://developer.apple.com/documentation/avfoundation/avcapturedevice/authorizationstatus(for:), https://developer.apple.com/documentation/bundleresources/information-property-list/nscamerausagedescription
+
+### 6. Video Frames & Sharpness Selection (Q5)
+- **Extraction:** `AVAssetImageGenerator.images(for:)` at **1–2 fps** on **`original.<ext>`** (never 720p `compressed.mp4`—4 mm VIN glyphs blur below 2 px), `appliesPreferredTrackTransform = true`, `maximumSize = CGSize(width: 2560, height: 2560)`. Unlike Pass 2's `.zero` tolerance ([CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L36)), use ~`0.25 s` tolerance to avoid full-GOP seeks.
+- **Memory & cancellation:** Process **one `CGImage` sequentially** per `for await` turn so bitmaps release immediately; call `try Task.checkCancellation()`, report `(done, total)`, and exit early on barcode hit or 2-frame consensus.
+- **Sharpness trick:** Upfront Laplacian variance (`CIMorphologyGradient`/`vImage`) is overkill; pre-gating frames with `DetectBarcodesRequest` + `.fast` OCR before `.accurate` OCR skips non-text frames faster.
+- Docs: https://developer.apple.com/documentation/avfoundation/avassetimagegenerator, https://developer.apple.com/documentation/avfoundation/avassetimagegenerator/images(for:)
+
+### 7. Swift 6 Threading, Timing & Downscaling (Q6)
+- **Concurrency:** Run `AVAssetImageGenerator` and `ImageRequestHandler` inside an actor or `nonisolated` async function (add `@concurrent` under Swift 6.2 SE-0461 so synchronous decode work stays off `@MainActor`); pass only `URL`/`Data`/`Sendable` values across actors ([SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md#L63)).
+- **A17/A18 timing:** Unpublished by Apple (**unverified** in official docs; empirically ~40–120 ms/frame `.accurate`, ~5–15 ms `.fast`/barcodes — **unverified**).
+- **Downscaling:** Cap 48 MP stills at ~2560–3072 px (`CGImageSourceCreateThumbnailAtIndex`, `kCGImageSourceCreateThumbnailWithTransform: true`).
+- Docs: https://developer.apple.com/documentation/imageio/1465099-cgimagesourcecreatethumbnailatin
+
+### 8. Privacy, App Store & Logging (Q7)
+- **Keys & Manifest:** Only `NSCameraUsageDescription` is required; out-of-process `PhotosPicker` needs **no** `NSPhotoLibraryUsageDescription`. Vision, `PhotosPicker`, and camera APIs require **no** `PrivacyInfo.xcprivacy` `NSPrivacyAccessedAPITypes` entry. Pure on-device OCR is not "collected" on App Privacy labels (NHTSA lookup label treatment: **unverified** pending App Review, [2026-12-19-m2-vehicle-slice1-design.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/specs/2026-12-19-m2-vehicle-slice1-design.md#L34)).
+- **Logging:** Never persist or log raw OCR transcripts (titles/registrations hold customer PII/plates); keep transcripts ephemeral and write only the confirmed `VIN` to `vehicle.json` ([CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md#L8)).
+- Docs: https://developer.apple.com/documentation/bundleresources/privacy-manifest-files/describing-use-of-required-reason-api, https://developer.apple.com/app-store/app-privacy-details/
+## M2 slice 1b plan review — Prompt 13 (VS Code Gemini, Carbon, 2026-12-19)
+
+Reviewed [2026-12-19-m2-vin-capture.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/plans/2026-12-19-m2-vin-capture.md) against [2026-12-19-m2-vin-capture-design.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/superpowers/specs/2026-12-19-m2-vin-capture-design.md), [CLAUDE.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/CLAUDE.md), and [SPEC.md](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/docs/SPEC.md).
+
+### Bugs / Spec Violations (Must Fix)
+
+1. **[Q2] 18+ char non-VIN barcodes can become Tier-1 certain, and `VIN.init` truncates at 64 chars** — Plan Global Constraints, Task 1 Steps 1 & 3; [VIN.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechViewKit/Sources/MechViewKit/Vehicle/VIN.swift#L13-L37).
+   `VIN.check` permits digits `0–9` in every slot, so sliding a 17-char window across an unbroken 18–34 char GS1/part/tracking Code 128 barcode has a `1 - (10/11)^(L-16)` (~17–50%) chance of passing mod-11 as Tier 1 (`barcodeValid`, no badge) and makes 18-char leading-`I` stripping redundant; match delimited alphanumeric tokens (`17` chars, or `18` with leading `I`) rather than mid-token windows (same before joining OCR tokens), and normalise lines without `VIN(raw)`'s `maxStoredLength = 64` clamp (which drops VINs past char 48 in QR URLs/PDF417/long lines; test `>64` chars).
+
+2. **[Q2, Q3, Q7] Early video exit fires on uncertain/invalid repeats, and per-window swap gating breaks ranking/tests** — Plan Task 1 Steps 1 & 3, Task 3.
+   Task 3 exits on `seenInFrames >= 2` regardless of tier, so two frames repeating a Tier-3/4 swap or Tier-5 mismatch abort before a later exact/barcode frame; require `tier <= .textValid`. Gate Tier-4 swaps across the full `[RecognizedItem]` batch *after* `O/I/Q` mapping (otherwise `topCandidates(3)` emits bogus swaps beside an exact read and `O/I/Q + 1 swap` fails `.badCharacters`), and test `swapCandidateNeverOutranksAnUnmodifiedValidOne` via `merge(_:)`.
+
+3. **[Q1, Q6] `ReportView.swift` omitted and `RootView` lacks synchronous `RunState`** — Plan File Structure, Tasks 4–5; [RootView.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/RootView.swift#L53-L61), [VehicleViewModel.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleViewModel.swift#L267-L287).
+   `RootView` only has `id: UUID` and builds `ReportView`, which owns `VehicleSheet` and loads `RunState` asynchronously; add `ReportView.swift` to Task 5, resolve original video URL/duration asynchronously via `InspectionStore` (verifying `FileManager.fileExists` per Design line 45), and write a stub original file in `vin-scan-ready`.
+
+4. **[Q6] Progress-callback race after `cancel()`, reentrancy contradiction, and `.onDisappear` trap** — Plan Task 4, Task 5 Step 1.
+   `VideoVINFinder`'s `@Sendable` `progress` hops asynchronously to `@MainActor` and can overwrite `.idle` with `.searchingVideo` after `cancel()` unless guarded by a `generation` counter. Disable the Scan menu while busy to reconcile Task 4 (*ignore while busy*) with Task 5 (*new scan cancels*), and cancel in `ReportView`'s `.sheet(onDismiss:)` rather than `VehicleSheet.onDisappear` (`.fullScreenCover` camera presentation firing `.onDisappear` on sheet content is **unverified** across iOS 18+ releases).
+
+5. **[Q1, Q4, Q5] Missing `.notDetermined` camera state, intake gaps, and main-thread decode** — Plan Task 4, Task 5 Step 1.
+   `CameraAccess` omits `.notDetermined` (presenting `UIImagePickerController` before `AVCaptureDevice.requestAccess(for: .video)` shows a black picker on denial instead of `vehicle.scanCameraDenied`, `Menu` cannot render inline Settings links, and `.camera` requires `.fullScreenCover`). `UIImagePickerController(.camera)` yields `UIImage` (`info[.imageURL]` nil behavior is **unverified**), so `scanPhoto(_ data: Data)` forces 48 MP re-encoding and runs `VINPhotoLoader.load` on `@MainActor` unless offloaded; also move `PhotosPickerItem` loading into `VINScanViewModel` via a `UTType.image` `Transferable` (`Data.self` on Live Photos is **unverified**) so iCloud loads enter `.reading`, support `cancel()`, and sanitize errors.
+
+6. **[Q1, Q2] `VINCandidate.Source.barcode` collides with `.photo`/`.video(seconds:)`, and Tier-5 rules are ambiguous** — Plan Tasks 1, 3–5.
+   Passing `.photo` (Task 4) and `.video(seconds:)` (Task 3) either leaves `.barcode` dead or erases video timestamps; keep `Source` as `.photo | .video(seconds:)` and derive `"Barcode"` from `tier == .barcodeValid`. Specify Tier-5 `"VIN"` adjacency across consecutive observations and separate Tier-5's mismatch badge from `needsVerification` (Tiers 3–4).
+
+7. **[Q3] Two-pass Vision, per-frame decode errors, 240-frame off-by-one, and `images(for:)` buffering** — Plan Tasks 2–3; [FrameExtractor.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Media/FrameExtractor.swift#L33-L96).
+   Use one `ImageRequestHandler(image, orientation:).perform(barcodeRequest, textRequest)` pass instead of two `request.perform` calls (`recognitionLanguages` takes `[Locale.Language]`; cooperative-thread blocking is **unverified**, so keep `@concurrent`/actor). Pass `orientation: .up` (`appliesPreferredTrackTransform = true` uprights 4K portrait `.mov` frames), skip per-frame `.failure` elements, clamp to `videoTrack.timeRange.end - frameInterval`, cap `times.count <= 240` (`0...240` is 241), and call `generator.cancelAllCGImageGeneration()` on exit (`images(for:)` prefetch bounds and iterator-drop stop timing are **unverified**).
+
+8. **[Q4, Q7] Weak privacy/Vision tests and missing cases** — Plan Tasks 2–5; [VehicleSheet.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/Screens/VehicleSheet.swift#L503).
+   Task 4's fake-reader privacy test cannot detect Vision/ImageIO/camera temp files (`UIImagePickerController`/Foundation `tmp/` cleanup is **unverified**—remove any non-nil `info[.imageURL]`), flakes on shared `tmp/` with 2 workers, and omits Design line 47's `vehicle.json` confirmed-VIN-only check. Allow `.disabled` on simulator Vision tests only for Espresso runtime errors (iOS 27 Simulator Espresso parity is **unverified**; CoreImage barcodes need a white quiet zone + nearest-neighbor upscale, and `readItems` needs `Task.checkCancellation()`). Add tests for no-video-track clips (Review Focus #3), Tier 3–5 non-early-exit, `vehicle.scanEmpty`, list clearing, and `.accessibilityElement(children: .contain)` on candidate rows for `vehicle.scanVerifyBadge`.
+
+### Suggestions (Optional)
+
+9. **[Q5] Assert `NSCameraUsageDescription` in `MechViewTests`** — [Config/Info.plist](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/Config/Info.plist#L1-L8), Plan Task 4.
+   `Config/Info.plist` is right (Xcode merges `INFOPLIST_FILE` under `GENERATE_INFOPLIST_FILE = YES`); a bundle assertion catches build-setting overrides.
+
+10. **[Q8] Persist a verification hint after picking Tier 3–4 candidates and share video-track bounds** — Plan Tasks 3, 5; [AppEnvironment.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/App/AppEnvironment.swift#L61-L75).
+    Nothing is over-built, but clearing candidates on tap hides `"Verify characters"` while `VIN.check == .valid`, risking a VIS swap entering `scope.vehicleId` (M2 history/PDF); keep a one-line warning until edited/looked up, and share `FrameExtractor`'s track-end helper for M2's Draft Editor scrubber.

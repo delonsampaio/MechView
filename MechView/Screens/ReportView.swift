@@ -6,15 +6,27 @@ struct ReportView: View {
     /// Builds the run's vehicle model. Called once, in `.task`, so a re-render of the parent never
     /// allocates throwaway models.
     let makeVehicleModel: @MainActor () -> VehicleViewModel
+    /// Where the run's state (and so its original video) lives.
+    let store: any InspectionStore
+    /// Builds the VIN scan model from the run's original video URL and duration (through `RunScanSource`).
+    let makeScanModel: @MainActor (URL?, Double?) -> VINScanViewModel
     @State private var vehicle: VehicleViewModel?
+    @State private var scanSource: RunScanSource?
     @State private var showsVehicleSheet = false
     @State private var vehicleLoaded = false
     /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
     @State private var containerHeight: CGFloat = 0
 
-    init(model: ReportViewModel, makeVehicleModel: @escaping @MainActor () -> VehicleViewModel) {
+    init(
+        model: ReportViewModel,
+        store: any InspectionStore,
+        makeVehicleModel: @escaping @MainActor () -> VehicleViewModel,
+        makeScanModel: @escaping @MainActor (URL?, Double?) -> VINScanViewModel
+    ) {
         _model = State(initialValue: model)
+        self.store = store
         self.makeVehicleModel = makeVehicleModel
+        self.makeScanModel = makeScanModel
     }
 
     var body: some View {
@@ -54,18 +66,26 @@ struct ReportView: View {
         .task {
             let current = vehicle ?? makeVehicleModel()
             vehicle = current
-            // The report and the vehicle load side by side. A vehicle load cut short by leaving the
-            // screen is not counted, so it runs again when the view comes back.
+            let source = scanSource ?? RunScanSource(runID: model.runID, store: store, makeScanModel: makeScanModel)
+            scanSource = source
+            // The report, the scan's video info and the vehicle load side by side. A vehicle load cut short by
+            // leaving the screen is not counted, so it runs again when the view comes back (so does the scan's).
             async let report: Void = model.load()
+            async let scanInfo: Void = source.resolve()
             if !vehicleLoaded {
                 await current.load()
                 if !Task.isCancelled { vehicleLoaded = true }
             }
             await report
+            await scanInfo
         }
-        .sheet(isPresented: $showsVehicleSheet) {
+        // A scan stops when the sheet closes. Not `.onDisappear`: that also fires while the camera is on screen.
+        .sheet(isPresented: $showsVehicleSheet, onDismiss: { scanSource?.scan?.cancel() }) {
             if let vehicle {
-                VehicleSheet(vehicle: vehicle, onDone: { showsVehicleSheet = false })
+                VehicleSheet(
+                    vehicle: vehicle, scan: scanSource?.scan,
+                    onPick: { vehicle.vinText = $0 },
+                    onDone: { showsVehicleSheet = false })
             }
         }
     }
@@ -73,7 +93,11 @@ struct ReportView: View {
     @ViewBuilder
     private var vehicleCard: some View {
         if let vehicle {
-            VehicleReportCard(vehicle: vehicle, onOpen: { showsVehicleSheet = true })
+            VehicleReportCard(vehicle: vehicle, onOpen: {
+                showsVehicleSheet = true
+                // A state read that failed earlier is tried again, so Find VIN in video can still appear.
+                Task { await scanSource?.resolve() }
+            })
         }
     }
 

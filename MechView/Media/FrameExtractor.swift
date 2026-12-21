@@ -79,19 +79,35 @@ struct FrameExtractor: FrameProviding {
     }
 }
 
+/// What the video track says about where decodable frames end. The one place that reads it, shared by
+/// `FrameExtractorFactory` and `VideoVINFinder`.
+struct VideoTrackTiming: Equatable, Sendable {
+    var hasVideoTrack = false
+    /// End of the video track in seconds; `nil` when there is no video track or its end is not a usable number.
+    var endSeconds: Double?
+    /// One frame period in seconds (1/30 s when the track reports no frame rate).
+    var frameInterval: Double = 1.0 / 30.0
+
+    static func load(from asset: AVAsset) async throws -> VideoTrackTiming {
+        var timing = VideoTrackTiming()
+        if let track = try await asset.loadTracks(withMediaType: .video).first {
+            timing.hasVideoTrack = true
+            let frameRate = try await track.load(.nominalFrameRate)
+            if frameRate > 0 { timing.frameInterval = 1.0 / Double(frameRate) }
+            let end = try await track.load(.timeRange).end.seconds
+            if end.isFinite, end > 0 { timing.endSeconds = end }
+        }
+        return timing
+    }
+}
+
 struct FrameExtractorFactory: FrameSourceFactory {
     func frames(for originalURL: URL) async throws -> FrameProviding {
         let asset = AVURLAsset(url: originalURL)
         let duration = try await VideoFile.loadDuration(of: originalURL)
-        var frameRate: Float = 0
-        var videoEnd: Double?
-        if let track = try await asset.loadTracks(withMediaType: .video).first {
-            frameRate = try await track.load(.nominalFrameRate)
-            let end = try await track.load(.timeRange).end.seconds
-            if end.isFinite, end > 0 { videoEnd = end }
-        }
+        let timing = try await VideoTrackTiming.load(from: asset)
         return FrameExtractor(
-            url: originalURL, durationSeconds: duration, videoEndSeconds: videoEnd,
-            frameInterval: frameRate > 0 ? 1.0 / Double(frameRate) : 1.0 / 30.0)
+            url: originalURL, durationSeconds: duration, videoEndSeconds: timing.endSeconds,
+            frameInterval: timing.frameInterval)
     }
 }

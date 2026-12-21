@@ -55,8 +55,12 @@ struct RootView: View {
                 model: ReportViewModel(
                     runID: id, store: environment.store, pipeline: environment.pipeline,
                     redactor: environment.redactor),
+                store: environment.store,
                 makeVehicleModel: {
                     VehicleViewModel(runID: id, store: environment.store, provider: environment.vehicleProvider)
+                },
+                makeScanModel: { url, seconds in
+                    environment.makeScanModel(originalVideoURL: url, durationSeconds: seconds)
                 })
         }
     }
