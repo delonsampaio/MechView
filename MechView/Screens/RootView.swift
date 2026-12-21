@@ -7,6 +7,9 @@ struct RootView: View {
     @State private var path: [Route] = []
     @State private var home: HomeViewModel
     @State private var showsPlayground = false
+    /// Runs that just finished: their report starts the automatic VIN search once. A report opened from Home
+    /// is never in here.
+    @State private var freshRuns: Set<UUID> = []
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -48,7 +51,10 @@ struct RootView: View {
                     configProvider: environment.configProvider,
                     idleTimer: SystemIdleTimer(),
                     redactor: environment.redactor),
-                onFinished: { showReport($0, replacing: route) },
+                onFinished: {
+                    freshRuns.insert($0)
+                    showReport($0, replacing: route)
+                },
                 onOpenReport: { showReport($0, replacing: nil) })
         case .report(let id):
             ReportView(
@@ -61,7 +67,9 @@ struct RootView: View {
                 },
                 makeScanModel: { url, seconds in
                     environment.makeScanModel(originalVideoURL: url, durationSeconds: seconds)
-                })
+                },
+                searchesForVINOnOpen: freshRuns.contains(id),
+                onAutoSearchStarted: { freshRuns.remove(id) })
         }
     }
 
