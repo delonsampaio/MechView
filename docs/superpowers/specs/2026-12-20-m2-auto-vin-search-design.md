@@ -23,7 +23,7 @@ A mechanic who shows the VIN plate or door-jamb sticker in the walkaround should
 
 ## Behavior
 - Trigger: the report is shown for a run that came from `onFinished` (not `onOpenReport`, not from Home), the vehicle has no saved VIN, the scan model can search the video (`canFindInVideo`), and no scan is already running. Consumed once per run per app launch.
-- Runs `VINScanViewModel.findInVideo()` after the report, vehicle record and scan source have loaded. Leaving the report cancels it. Opening the sheet while it runs shows the sheet's existing searching state; the sheet's own actions keep the "ignored while busy" rule.
+- Runs `VINScanViewModel.findInVideo()` after the report, vehicle record and scan source have loaded. Leaving the report cancels it. Opening the sheet while it runs shows the sheet's existing searching state (the sheet's own actions keep the "ignored while busy" rule); closing the sheet cancels a search still running (existing behavior of the sheet's dismiss).
 - Vehicle card line (id `report.vinSearchStatus`):
   - while searching: "Searching the video for a VIN…" with a small spinner;
   - candidates exist with a valid check digit (any tier except checksum-mismatch only): "VIN found in video. Tap to review." Tapping opens the vehicle sheet, whose candidate list is already filled;
