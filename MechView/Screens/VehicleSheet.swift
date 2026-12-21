@@ -7,6 +7,8 @@ import SwiftUI
 /// Shown on every loaded report, including one with no findings.
 struct VehicleReportCard: View {
     let vehicle: VehicleViewModel
+    /// The VIN scan, for the line about the automatic video search. `nil` until the run's video is known.
+    var scan: VINScanViewModel?
     let onOpen: () -> Void
 
     var body: some View {
@@ -14,6 +16,11 @@ struct VehicleReportCard: View {
             Label("Vehicle", systemImage: "car.fill")
                 .font(.headline)
             summary
+            searchLine
+                .onChange(of: scan?.cardLine) { _, line in
+                    // VoiceOver hears the result without having to find the line.
+                    if line == .found { AccessibilityNotification.Announcement(VINScanViewModel.foundLineText).post() }
+                }
             if vehicle.phase == .checking {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -33,6 +40,32 @@ struct VehicleReportCard: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("report.vehicleCard")
+    }
+
+    /// Only while no VIN is saved: what the automatic video search is doing or found.
+    @ViewBuilder
+    private var searchLine: some View {
+        if vehicle.savedVIN == nil, let line = scan?.cardLine {
+            switch line {
+            case .searching:
+                HStack(spacing: 8) {
+                    ProgressView().accessibilityHidden(true)
+                    Text(VINScanViewModel.searchingLineText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("report.vinSearchStatus")
+            case .found:
+                Button(action: onOpen) {
+                    Label(VINScanViewModel.foundLineText, systemImage: "barcode.viewfinder")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("report.vinSearchStatus")
+            }
+        }
     }
 
     private var hasVehicle: Bool { vehicle.savedVIN != nil || vehicle.record?.vehicle != nil }

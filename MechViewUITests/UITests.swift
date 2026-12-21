@@ -290,6 +290,26 @@ final class UITests: XCTestCase {
         capture("scan-picked")
     }
 
+    func testFoundVINLineOpensTheSheetWithCandidates() {
+        let app = launch(fixture: "vin-scan-ready")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        let candidates = app.descendants(matching: .any).matching(identifier: "vehicle.scanCandidate")
+        XCTAssertTrue(candidates.element(boundBy: 1).waitForExistence(timeout: 10), "The search offers candidates")
+
+        // Closing the sheet keeps the results in memory: the report's card says so and reopens them.
+        app.buttons["vehicle.done"].tap()
+        let line = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10), "The card announces the VIN found in the video")
+        XCTAssertTrue(line.label.contains("VIN found in video"), "The line says what was found")
+        capture("auto-vin-found")
+
+        line.tap()
+        XCTAssertTrue(app.textFields["vehicle.vinField"].waitForExistence(timeout: 10), "The line opens the sheet")
+        XCTAssertTrue(candidates.element(boundBy: 1).waitForExistence(timeout: 5), "The candidates are still listed")
+    }
+
     func testVerifyNoteAppearsForASwappedCandidate() {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)

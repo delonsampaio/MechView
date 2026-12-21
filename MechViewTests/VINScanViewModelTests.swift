@@ -739,3 +739,138 @@ struct VINScanViewModelTests {
         #expect(!source2.isResolved)
     }
 }
+
+// MARK: - Automatic search and the card line
+
+@MainActor @Suite(.timeLimit(.minutes(1)))
+struct AutomaticVINSearchTests {
+    private func video(in folder: ScratchFolder) throws -> URL {
+        let url = folder.url.appendingPathComponent("original.mov")
+        try Data(repeating: 1, count: 16).write(to: url)
+        return url
+    }
+
+    private func found(_ tier: VINCandidate.Tier = .textValid) -> VINCandidate {
+        VINCandidate(vin: honda, tier: tier, source: .video(seconds: 2), confidence: nil)
+    }
+
+    @Test func runsOnceWhenIdleWithVideoAndNoSavedVIN() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let finder = ScanFinder(result: [found(.barcodeValid)])
+        let model = makeModel(finder: finder, video: try video(in: folder), duration: 5)
+        await model.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(finder.callCount == 1)
+        #expect(model.candidates.map(\.vin) == [honda])
+        #expect(model.cardLine == .found)
+    }
+
+    @Test func doesNothingWhenAVINIsSaved() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let finder = ScanFinder(result: [found()])
+        let model = makeModel(finder: finder, video: try video(in: folder), duration: 5)
+        await model.searchVideoAutomatically(hasSavedVIN: true)
+        #expect(finder.callCount == 0)
+        #expect(model.cardLine == nil)
+    }
+
+    @Test func doesNothingWithoutAnOriginalVideo() async {
+        let finder = ScanFinder(result: [found()])
+        let model = makeModel(finder: finder, video: nil, duration: 5)
+        await model.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(finder.callCount == 0)
+        #expect(model.phase == .idle)
+    }
+
+    @Test func doesNothingWhenBusyOrAlreadyHoldingResults() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let gate = ScanGate()
+        let finder = ScanFinder(result: [found()], gate: gate)
+        let model = makeModel(finder: finder, video: try video(in: folder), duration: 5)
+        let manual = Task { await model.findInVideo() }
+        await gate.waitForArrivals(1)
+        await model.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(finder.callCount == 1, "A running manual search is not started again")
+        await gate.open()
+        await manual.value
+        #expect(model.phase == .results)
+        await model.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(finder.callCount == 1, "Existing results are not replaced by a second search")
+        #expect(model.candidates == [found()])
+    }
+
+    @Test func cardLineFollowsTheSearch() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let gate = ScanGate()
+        let model = makeModel(finder: ScanFinder(result: [found()], gate: gate), video: try video(in: folder), duration: 5)
+        #expect(model.cardLine == nil)
+        let task = Task { await model.searchVideoAutomatically(hasSavedVIN: false) }
+        await gate.waitForArrivals(1)
+        #expect(model.cardLine == .searching)
+        await gate.open()
+        await task.value
+        #expect(model.cardLine == .found)
+        model.reset()
+        #expect(model.cardLine == nil, "Picking a candidate resets the model, so the line goes away")
+    }
+
+    @Test func cardLineStaysQuietWithoutAUsableCandidate() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let url = try video(in: folder)
+
+        let empty = makeModel(finder: ScanFinder(result: []), video: url, duration: 5)
+        await empty.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(empty.phase == .noResult)
+        #expect(empty.cardLine == nil)
+
+        let failing = makeModel(finder: ScanFinder(error: MediaError.noVideoTrack), video: url, duration: 5)
+        await failing.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(failing.cardLine == nil)
+
+        let mismatchOnly = makeModel(
+            finder: ScanFinder(result: [found(.checksumMismatchNearVIN)]), video: url, duration: 5)
+        await mismatchOnly.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(mismatchOnly.phase == .results)
+        #expect(mismatchOnly.cardLine == nil, "Check-digit guesses alone are not announced")
+
+        let mixed = makeModel(
+            finder: ScanFinder(result: [found(.checksumMismatchNearVIN), found(.textValid)]), video: url, duration: 5)
+        await mixed.searchVideoAutomatically(hasSavedVIN: false)
+        #expect(mixed.cardLine == .found)
+    }
+
+    @Test func aPhotoScanIsNotAnnouncedAsFoundInVideo() async throws {
+        let model = makeModel(reader: ScanReader(items: textItems("VIN \(honda)")))
+        await model.scan(data: photoData())
+        #expect(model.phase == .results)
+        #expect(model.candidates.first?.source == .photo)
+        #expect(model.cardLine == nil)
+    }
+
+    @Test func theTriggerNeedsAFreshRunALoadedReportAndAnUncancelledTask() {
+        let start = VINScanViewModel.shouldSearchAutomatically
+        #expect(start(true, true, false))
+        #expect(!start(false, true, false), "A report opened from Home never searches by itself")
+        #expect(!start(true, false, false), "A report that failed to load does not")
+        #expect(!start(true, true, true), "Neither does one the mechanic already left")
+    }
+
+    @Test func cancellingDuringTheSearchPublishesNothing() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let gate = ScanGate()
+        let model = makeModel(finder: ScanFinder(result: [found()], gate: gate), video: try video(in: folder), duration: 5)
+        let task = Task { await model.searchVideoAutomatically(hasSavedVIN: false) }
+        await gate.waitForArrivals(1)
+        model.cancel()
+        await gate.open()
+        await task.value
+        #expect(model.candidates.isEmpty)
+        #expect(model.cardLine == nil)
+        #expect(model.phase == .idle)
+    }
+}

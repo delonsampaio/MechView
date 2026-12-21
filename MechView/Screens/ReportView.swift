@@ -10,6 +10,9 @@ struct ReportView: View {
     let store: any InspectionStore
     /// Builds the VIN scan model from the run's original video URL and duration (through `RunScanSource`).
     let makeScanModel: @MainActor (URL?, Double?) -> VINScanViewModel
+    /// The run just finished: look for a VIN in the video once, in the background.
+    let searchesForVINOnOpen: Bool
+    let onAutoSearchStarted: () -> Void
     @State private var vehicle: VehicleViewModel?
     @State private var scanSource: RunScanSource?
     @State private var showsVehicleSheet = false
@@ -21,12 +24,16 @@ struct ReportView: View {
         model: ReportViewModel,
         store: any InspectionStore,
         makeVehicleModel: @escaping @MainActor () -> VehicleViewModel,
-        makeScanModel: @escaping @MainActor (URL?, Double?) -> VINScanViewModel
+        makeScanModel: @escaping @MainActor (URL?, Double?) -> VINScanViewModel,
+        searchesForVINOnOpen: Bool = false,
+        onAutoSearchStarted: @escaping () -> Void = {}
     ) {
         _model = State(initialValue: model)
         self.store = store
         self.makeVehicleModel = makeVehicleModel
         self.makeScanModel = makeScanModel
+        self.searchesForVINOnOpen = searchesForVINOnOpen
+        self.onAutoSearchStarted = onAutoSearchStarted
     }
 
     var body: some View {
@@ -64,6 +71,10 @@ struct ReportView: View {
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            // Consumed at the first load attempt, so a report left early or one that fails to load is never
+            // searched later from Home. The value read here is what this run of the task acts on.
+            let fresh = searchesForVINOnOpen
+            if fresh { onAutoSearchStarted() }
             let current = vehicle ?? makeVehicleModel()
             vehicle = current
             let source = scanSource ?? RunScanSource(runID: model.runID, store: store, makeScanModel: makeScanModel)
@@ -78,7 +89,16 @@ struct ReportView: View {
             }
             await report
             await scanInfo
+            // A run that just finished: search its video for a VIN once. Results wait in memory for review.
+            if VINScanViewModel.shouldSearchAutomatically(
+                fresh: fresh, reportLoaded: model.phase == .loaded, cancelled: Task.isCancelled),
+               let scan = source.scan {
+                await scan.searchVideoAutomatically(hasSavedVIN: current.savedVIN != nil)
+            }
         }
+        // The search belongs to this screen: leaving it stops the search. (The sheet has its own dismiss; this
+        // is the report itself, not the sheet content, so the camera cover does not fire it.)
+        .onDisappear { scanSource?.scan?.cancel() }
         // A scan stops when the sheet closes. Not `.onDisappear`: that also fires while the camera is on screen.
         .sheet(isPresented: $showsVehicleSheet, onDismiss: { scanSource?.scan?.cancel() }) {
             if let vehicle {
@@ -93,7 +113,7 @@ struct ReportView: View {
     @ViewBuilder
     private var vehicleCard: some View {
         if let vehicle {
-            VehicleReportCard(vehicle: vehicle, onOpen: {
+            VehicleReportCard(vehicle: vehicle, scan: scanSource?.scan, onOpen: {
                 showsVehicleSheet = true
                 // A state read that failed earlier is tried again, so Find VIN in video can still appear.
                 Task { await scanSource?.resolve() }
