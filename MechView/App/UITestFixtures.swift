@@ -34,6 +34,14 @@ enum UITestFixture: String, Sendable {
     /// Like `vinScanReady`, but the scan finds nothing.
     case vinScanEmpty = "vin-scan-empty"
 
+    /// A run that failed once, with its report and a stub original video ready. Try again finishes it on the
+    /// Processing screen, which then opens the report, like a real run.
+    case runFinishes = "run-finishes"
+    /// Like `runFinishes`, but the video holds one clean VIN, so the report loads and looks it up by itself.
+    case runFinishesClean = "run-finishes-clean"
+    /// Like `runFinishes`, but the video holds only a VIN that needs checking.
+    case runFinishesCheck = "run-finishes-check"
+
     static let launchArgument = "-UITestFixture"
 
     /// The fixture named after `-UITestFixture` in `arguments`, if any.
@@ -64,7 +72,7 @@ extension AppEnvironment {
                 ? "No Gemini API key was found. Add it to Secrets.xcconfig and rebuild." : nil,
             vehicleProvider: fixture.usesReadyVehicleProvider ? ReadyVehicleProvider() : FixtureVehicleProvider(),
             vinReader: FixtureVINReader(findsVIN: fixture != .vinScanEmpty),
-            videoVINFinder: FixtureVideoVINFinder(candidates: fixture == .vinScanEmpty ? [] : FixtureVINScan.candidates),
+            videoVINFinder: FixtureVideoVINFinder(candidates: fixture.videoCandidates),
             cameraAccess: FixtureCameraAccess())
     }
 }
@@ -73,12 +81,26 @@ private extension UITestFixture {
     var usesReadyVehicleProvider: Bool {
         switch self {
         case .vehicleReady, .vinScanReady, .vinScanEmpty: true
+        case _ where isFinishingRun: true
         default: false
         }
     }
 
     /// The run folder gets a stub original video, so "Find VIN in video" is offered.
-    var hasOriginalVideo: Bool { self == .vinScanReady || self == .vinScanEmpty }
+    var hasOriginalVideo: Bool { self == .vinScanReady || self == .vinScanEmpty || isFinishingRun }
+
+    /// A run that finishes when Try again is tapped (see `runFinishes`).
+    var isFinishingRun: Bool { self == .runFinishes || self == .runFinishesClean || self == .runFinishesCheck }
+
+    /// What the fake video finder answers.
+    var videoCandidates: [VINCandidate] {
+        switch self {
+        case .vinScanEmpty: []
+        case .runFinishesClean: [FixtureVINScan.candidates[0]]
+        case .runFinishesCheck: [FixtureVINScan.candidates[1]]
+        default: FixtureVINScan.candidates
+        }
+    }
 }
 
 // MARK: - Fake VIN scan
@@ -201,6 +223,7 @@ actor FixturePipeline: PipelineControlling {
         let stage = fixture.retryStage
         guard let state = try? await store.update(run, { state in
             state.stage = stage
+            if fixture.isFinishingRun { state.revision = 1 }
             state.failedStage = nil
             state.failureMessage = nil
         }) else { return }
@@ -252,7 +275,11 @@ actor FixturePipeline: PipelineControlling {
 private extension UITestFixture {
     /// Where `FixturePipeline.start` leaves the run, so a tap on Retry visibly does something.
     var retryStage: RunStage {
-        self == .runPartial ? .pass2Done : .uploaded
+        switch self {
+        case .runPartial: .pass2Done
+        case .runFinishes, .runFinishesClean, .runFinishesCheck: .rendered
+        default: .uploaded
+        }
     }
 }
 
@@ -298,6 +325,18 @@ enum FixtureBuilder {
                 state.worstSeverity = .red
                 try await store.save(state)
                 return [:]
+
+            case .runFinishes, .runFinishesClean, .runFinishesCheck:
+                let report = try await seed(
+                    store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
+                try await store.write(Data(repeating: 0, count: 64), .original(base.originalFileName), run: runID)
+                _ = try await store.update(runID) { state in
+                    state.stage = .failed
+                    state.revision = 0
+                    state.failedStage = .uploading
+                    state.failureMessage = "The report service is busy right now. Wait a minute and try again."
+                }
+                return [runID: report]
 
             case .keyMissing:
                 return [:]

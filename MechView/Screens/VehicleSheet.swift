@@ -19,7 +19,13 @@ struct VehicleReportCard: View {
             searchLine
                 .onChange(of: scan?.cardLine) { _, line in
                     // VoiceOver hears the result without having to find the line.
-                    if line == .found { AccessibilityNotification.Announcement(VINScanViewModel.foundLineText).post() }
+                    let spoken: String? = switch line {
+                    case .found: VINScanViewModel.foundLineText
+                    case .needsChecking: VINScanViewModel.needsCheckingLineText
+                    case .loadedFromVideo: VINScanViewModel.loadedLineText
+                    case .searching, nil: nil
+                    }
+                    if let spoken { AccessibilityNotification.Announcement(spoken).post() }
                 }
             if vehicle.phase == .checking {
                 HStack(spacing: 8) {
@@ -42,12 +48,13 @@ struct VehicleReportCard: View {
         .accessibilityIdentifier("report.vehicleCard")
     }
 
-    /// Only while no VIN is saved: what the automatic video search is doing or found.
+    /// What the automatic video search is doing or found. Searching, found and needs-checking only while no VIN
+    /// is saved; the "read from the video" note only while the saved VIN is the one it loaded.
     @ViewBuilder
     private var searchLine: some View {
-        if vehicle.savedVIN == nil, let line = scan?.cardLine {
+        if let line = scan?.cardLine {
             switch line {
-            case .searching:
+            case .searching where vehicle.savedVIN == nil:
                 HStack(spacing: 8) {
                     ProgressView().accessibilityHidden(true)
                     Text(VINScanViewModel.searchingLineText)
@@ -57,15 +64,30 @@ struct VehicleReportCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("report.vinSearchStatus")
-            case .found:
-                Button(action: onOpen) {
-                    Label(VINScanViewModel.foundLineText, systemImage: "barcode.viewfinder")
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                .accessibilityIdentifier("report.vinSearchStatus")
+            case .found where vehicle.savedVIN == nil:
+                reviewButton(VINScanViewModel.foundLineText)
+            case .needsChecking where vehicle.savedVIN == nil:
+                reviewButton(VINScanViewModel.needsCheckingLineText)
+            case .loadedFromVideo where vehicle.savedVIN != nil && vehicle.savedVIN == scan?.autoLoadedVIN:
+                Label(VINScanViewModel.loadedLineText, systemImage: "barcode.viewfinder")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("report.vinSearchStatus")
+            default:
+                EmptyView()
             }
         }
+    }
+
+    private func reviewButton(_ text: String) -> some View {
+        Button(action: onOpen) {
+            Label(text, systemImage: "barcode.viewfinder")
+                .font(.footnote.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accessibilityIdentifier("report.vinSearchStatus")
     }
 
     private var hasVehicle: Bool { vehicle.savedVIN != nil || vehicle.record?.vehicle != nil }

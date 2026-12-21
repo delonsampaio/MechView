@@ -310,6 +310,62 @@ final class UITests: XCTestCase {
         XCTAssertTrue(candidates.element(boundBy: 1).waitForExistence(timeout: 5), "The candidates are still listed")
     }
 
+    func testAFinishedRunSearchesItsVideoWhenTheReportOpens() {
+        let app = launch(fixture: "run-finishes")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        // The run finishes on the Processing screen and the report opens by itself; its card then says what
+        // the background search found.
+        XCTAssertTrue(app.buttons["report.addVehicle"].waitForExistence(timeout: 20), "The report opens by itself")
+        let line = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "A run that just finished searches its video")
+        XCTAssertTrue(line.label.contains("VIN found in video"), "The line says what was found")
+        capture("finished-run-found")
+
+        // The same report opened from Home again does not search.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openFirstRun(in: app)
+        XCTAssertTrue(app.buttons["report.addVehicle"].waitForExistence(timeout: 10))
+        XCTAssertFalse(
+            app.descendants(matching: .any)["report.vinSearchStatus"].waitForExistence(timeout: 3),
+            "A report opened from Home does not start a search")
+    }
+
+    func testAFinishedRunLoadsOneCleanVINByItself() {
+        let app = launch(fixture: "run-finishes-clean")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        // The clean VIN is looked up as if typed: the card shows the vehicle and says where the VIN came from.
+        let note = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(note.waitForExistence(timeout: 20), "The card says the VIN was read from the video")
+        XCTAssertTrue(note.label.contains("VIN read from the video"))
+        let vehicle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "BMW")).firstMatch
+        XCTAssertTrue(vehicle.waitForExistence(timeout: 10), "The vehicle was looked up without a tap")
+        capture("finished-run-loaded")
+    }
+
+    func testAFinishedRunWithAVINThatNeedsCheckingSaysSo() {
+        let app = launch(fixture: "run-finishes-check")
+        openFirstRun(in: app)
+        let retry = app.buttons["processing.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        retry.tap()
+
+        let line = app.descendants(matching: .any)["report.vinSearchStatus"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "A read that needs checking is mentioned")
+        XCTAssertTrue(line.label.contains("needs checking"), "The line says it needs checking")
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "BMW")).firstMatch.exists,
+            "Nothing is looked up until the mechanic reviews it")
+        capture("finished-run-needs-checking")
+    }
+
     func testVerifyNoteAppearsForASwappedCandidate() {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)

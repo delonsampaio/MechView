@@ -94,6 +94,13 @@ struct ReportView: View {
                 fresh: fresh, reportLoaded: model.phase == .loaded, cancelled: Task.isCancelled),
                let scan = source.scan {
                 await scan.searchVideoAutomatically(hasSavedVIN: current.savedVIN != nil)
+                // One clean VIN goes into the card and is looked up, as if typed. Never over a VIN the mechanic
+                // has typed or saved meanwhile, and not when they already left.
+                if !Task.isCancelled, current.savedVIN == nil, current.vinText.isEmpty, current.phase != .checking,
+                   let vin = scan.takeVINToLoad() {
+                    current.vinText = vin
+                    await current.lookUp()
+                }
             }
         }
         // The search belongs to this screen: leaving it stops the search. (The sheet has its own dismiss; this
