@@ -125,3 +125,11 @@ Built and reviewed on branch `m2-vin-capture` (design `docs/superpowers/specs/20
 - Owner retest after the fix (same day): barcode read fine from a photo and from video, and the Console log (filter excluded, full paste reviewed) had no "Barcode detector unavailable" line, so barcode detection works on the real phone. The plate VIN now comes out of the video.
 - Console paste otherwise showed only system noise (UIKit layout/animation warnings, XPC/LaunchServices messages) plus one `api.nhtsa.gov` connection that was dropped mid-handshake (QUIC fallback / cancelled flow); no app error text.
 - Owner phone checks, rest of the list (2026-12-20): the plate photo already had glare and still read; a library photo that was a Live Photo read fine; camera permission flow worked (allow path; the denied-message path was not separately reported); Dark Mode text looks fine. Large-text (accessibility size) check not reported.
+
+## M2: automatic VIN search (branch m2-auto-vin), phone checklist
+1. Record or import a walkaround that shows the VIN plate or sticker for a couple of seconds; let the run finish and open its report straight from the Processing screen. Expect the vehicle card to show "Searching the video for a VIN..." and then "VIN found in video. Tap to review."
+2. Tap that line: the vehicle sheet opens with the candidates already listed. Pick one, tap Look up as usual. The line goes away once you pick or a VIN is saved.
+3. Go back to Home and open the same report again: no new search starts (the manual Scan VIN > Find VIN in video still works).
+4. A report that already has a saved VIN never shows the line.
+5. Leave the report while the line says "Searching": nothing keeps running (no battery drain, no result appears later).
+6. A clip with no VIN in it: no line and no message at all.
