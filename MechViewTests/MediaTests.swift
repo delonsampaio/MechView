@@ -318,3 +318,27 @@ struct MediaTests {
         #expect(copy.url.lastPathComponent.hasPrefix(VideoFile.temporaryPrefix))
     }
 }
+
+/// The photo viewer's re-read of a moment at the video's own size.
+@Suite(.serialized)
+struct SharpFrameTests {
+    @Test func aSharpFrameKeepsTheVideosFullSize() async throws {
+        let clip = try await TestClips.make(ClipSpec(width: 1920, height: 1080, rotation: 0))
+        defer { try? FileManager.default.removeItem(at: clip) }
+
+        let sharp = try DecodedImage(jpeg: try await SharpFrameReader().sharpFrame(original: clip, atSeconds: 0.5))
+        let stored = try await FrameExtractorFactory().frames(for: clip).jpegFrame(atSeconds: 0.5)
+
+        #expect(sharp.width == 1920 && sharp.height == 1080)
+        #expect(try DecodedImage(jpeg: stored).width == 1600)
+    }
+
+    @Test func aSharpFrameOfAPortraitClipIsUpright() async throws {
+        let clip = try await TestClips.make(ClipSpec(width: 1920, height: 1080, rotation: 90))
+        defer { try? FileManager.default.removeItem(at: clip) }
+
+        let sharp = try DecodedImage(jpeg: try await SharpFrameReader().sharpFrame(original: clip, atSeconds: 0.5))
+
+        #expect(sharp.width == 1080 && sharp.height == 1920)
+    }
+}

@@ -15,15 +15,17 @@ struct FrameExtractor: FrameProviding {
     var videoEndSeconds: Double?
     /// One frame period in seconds; the last decodable time sits this far before the end.
     var frameInterval: Double = 1.0 / 30.0
+    /// The longest side of a returned frame; `nil` keeps the video's own size.
+    var longEdgeLimit: CGFloat? = Self.maxLongEdge
 
     /// The one place the generator is configured, so a test can assert the settings.
-    static func makeGenerator(asset: AVAsset) -> AVAssetImageGenerator {
+    static func makeGenerator(asset: AVAsset, longEdgeLimit: CGFloat? = maxLongEdge) -> AVAssetImageGenerator {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.appliesPreferredTrackTransform = true
-        // Fits inside a square box, keeping the aspect ratio, so the long edge is at most 1600 px.
-        generator.maximumSize = CGSize(width: maxLongEdge, height: maxLongEdge)
+        // Fits inside a square box, keeping the aspect ratio. `.zero` means no limit.
+        generator.maximumSize = longEdgeLimit.map { CGSize(width: $0, height: $0) } ?? .zero
         return generator
     }
 
@@ -61,7 +63,7 @@ struct FrameExtractor: FrameProviding {
     func jpegFrame(atSeconds seconds: Double) async throws -> Data {
         // No frame starts at the end and zero tolerance cannot fall back to a neighbour, so the
         // upper bound is one frame before the end of the VIDEO track: audio can outlast the video.
-        let generator = Self.makeGenerator(asset: AVURLAsset(url: url))
+        let generator = Self.makeGenerator(asset: AVURLAsset(url: url), longEdgeLimit: longEdgeLimit)
         let image = try await Self.image(
             atSeconds: seconds, end: videoEndSeconds ?? durationSeconds, frameInterval: frameInterval
         ) { time in
@@ -103,11 +105,28 @@ struct VideoTrackTiming: Equatable, Sendable {
 
 struct FrameExtractorFactory: FrameSourceFactory {
     func frames(for originalURL: URL) async throws -> FrameProviding {
+        try await extractor(for: originalURL)
+    }
+
+    func extractor(for originalURL: URL) async throws -> FrameExtractor {
         let asset = AVURLAsset(url: originalURL)
         let duration = try await VideoFile.loadDuration(of: originalURL)
         let timing = try await VideoTrackTiming.load(from: asset)
         return FrameExtractor(
             url: originalURL, durationSeconds: duration, videoEndSeconds: timing.endSeconds,
             frameInterval: timing.frameInterval)
+    }
+}
+
+/// Re-reads one moment of the original video at the video's own size, for the photo viewer.
+protocol SharpFrameReading: Sendable {
+    func sharpFrame(original: URL, atSeconds seconds: Double) async throws -> Data
+}
+
+struct SharpFrameReader: SharpFrameReading {
+    func sharpFrame(original: URL, atSeconds seconds: Double) async throws -> Data {
+        var extractor = try await FrameExtractorFactory().extractor(for: original)
+        extractor.longEdgeLimit = nil
+        return try await extractor.jpegFrame(atSeconds: seconds)
     }
 }
