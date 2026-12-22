@@ -154,3 +154,11 @@ The plate in the owner's clip is read only as `textValidAfterOIQMapping` (checke
 ### Second phone try (2026-12-21): still "check characters"
 The two-frame rule failed on the phone: the same clip gives the same plate read in 3 frames in the simulator but in only 1 frame on the phone (checked by running the search test on the phone itself against the app's saved copy of the clip). A frame count is therefore not a reliable guard. The rule now uses the VIN's own structure instead: an O/I/Q-mapped read must have a possible model-year character (ISO 3779 position 10), and the check digit must pass. On the phone, with the real clip, the read is now loadable. The Home screen also shows "Version 1.0 (1) built <date, time>" so an install can be told apart from an older one.
 
+
+## Report photo viewer: phone checks
+- [ ] Tap a photo: it opens full screen; the close button returns to the same place in the report.
+- [ ] Pinch and double-tap zoom; panning while zoomed moves the picture and does not turn the page.
+- [ ] Swipe between findings (when not zoomed).
+- [ ] A second or so after opening, the photo gets sharper without zoom or position jumping (4K video).
+- [ ] Arrow off and on, before and after the sharper frame arrives.
+- [ ] A portrait video's photo is upright.

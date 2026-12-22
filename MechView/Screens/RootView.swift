@@ -65,6 +65,9 @@ struct RootView: View {
                 makeScanModel: { url, seconds in
                     environment.makeScanModel(originalVideoURL: url, durationSeconds: seconds)
                 },
+                makePhotoViewer: { sections, startID in
+                    environment.makePhotoViewerModel(runID: id, sections: sections, startID: startID)
+                },
                 searchesForVINOnOpen: environment.freshRuns.contains(id),
                 onAutoSearchStarted: { environment.freshRuns.consume(id) })
         }

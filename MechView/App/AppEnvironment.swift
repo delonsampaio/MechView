@@ -79,6 +79,18 @@ final class AppEnvironment {
     let videoVINFinder: any VideoVINFinding
     let cameraAccess: any CameraAccessChecking
 
+    /// The report's full-screen photos. The full-size frame comes from the run's original video.
+    func makePhotoViewerModel(runID: UUID, sections: [ReportSection], startID: String) -> PhotoViewerModel {
+        let store = self.store
+        return PhotoViewerModel(
+            sections: sections, startID: startID,
+            originalURL: {
+                guard let state = try? await store.state(for: runID) else { return nil }
+                return store.url(for: .original(state.originalFileName), run: runID)
+            },
+            frames: SharpFrameReader(), annotator: AnnotatedImageRenderer())
+    }
+
     /// `originalVideoURL` must be the run's `RunFile.original`, never `compressed.mp4`.
     func makeScanModel(originalVideoURL: URL?, durationSeconds: Double?) -> VINScanViewModel {
         VINScanViewModel(

@@ -10,12 +10,15 @@ struct ReportView: View {
     let store: any InspectionStore
     /// Builds the VIN scan model from the run's original video URL and duration (through `RunScanSource`).
     let makeScanModel: @MainActor (URL?, Double?) -> VINScanViewModel
+    /// Builds the full-screen photo viewer, starting on the given finding.
+    let makePhotoViewer: @MainActor ([ReportSection], String) -> PhotoViewerModel
     /// The run just finished: look for a VIN in the video once, in the background.
     let searchesForVINOnOpen: Bool
     let onAutoSearchStarted: () -> Void
     @State private var vehicle: VehicleViewModel?
     @State private var scanSource: RunScanSource?
     @State private var showsVehicleSheet = false
+    @State private var viewer: PhotoViewerModel?
     @State private var vehicleLoaded = false
     /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
     @State private var containerHeight: CGFloat = 0
@@ -25,6 +28,7 @@ struct ReportView: View {
         store: any InspectionStore,
         makeVehicleModel: @escaping @MainActor () -> VehicleViewModel,
         makeScanModel: @escaping @MainActor (URL?, Double?) -> VINScanViewModel,
+        makePhotoViewer: @escaping @MainActor ([ReportSection], String) -> PhotoViewerModel,
         searchesForVINOnOpen: Bool = false,
         onAutoSearchStarted: @escaping () -> Void = {}
     ) {
@@ -32,6 +36,7 @@ struct ReportView: View {
         self.store = store
         self.makeVehicleModel = makeVehicleModel
         self.makeScanModel = makeScanModel
+        self.makePhotoViewer = makePhotoViewer
         self.searchesForVINOnOpen = searchesForVINOnOpen
         self.onAutoSearchStarted = onAutoSearchStarted
     }
@@ -106,6 +111,9 @@ struct ReportView: View {
         // The search belongs to this screen: leaving it stops the search. (The sheet has its own dismiss; this
         // is the report itself, not the sheet content, so the camera cover does not fire it.)
         .onDisappear { scanSource?.scan?.cancel() }
+        .fullScreenCover(item: $viewer) { model in
+            PhotoViewer(model: model, onClose: { viewer = nil })
+        }
         // A scan stops when the sheet closes. Not `.onDisappear`: that also fires while the camera is on screen.
         .sheet(isPresented: $showsVehicleSheet, onDismiss: { scanSource?.scan?.cancel() }) {
             if let vehicle {
@@ -157,7 +165,9 @@ struct ReportView: View {
             droppedNote
             ForEach(model.sections) { section in
                 ForEach(section.cards) { card in
-                    FindingCardView(card: card, maxPhotoHeight: maxPhotoHeight)
+                    FindingCardView(card: card, maxPhotoHeight: maxPhotoHeight) {
+                        viewer = makePhotoViewer(model.sections, card.id)
+                    }
                 }
             }
         }
@@ -200,6 +210,7 @@ private struct FindingCardView: View {
     let card: ReportCard
     /// The tallest the photo may be (portrait frames are otherwise ~70% of the screen).
     let maxPhotoHeight: CGFloat
+    let onOpenPhoto: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -259,19 +270,27 @@ private struct FindingCardView: View {
     @ViewBuilder
     private var image: some View {
         if let url = card.imageURL {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: maxPhotoHeight)
-                case .failure:
-                    EmptyView()
-                default:
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                }
+            Button(action: onOpenPhoto) {
+                photo(url)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityLabel("Photo of \(card.component)")
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open photo of \(card.component)")
+            .accessibilityIdentifier("report.photo")
         }
+    }
+
+    private func photo(_ url: URL) -> some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: maxPhotoHeight)
+            case .failure:
+                EmptyView()
+            default:
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

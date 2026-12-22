@@ -88,7 +88,7 @@ final class UITests: XCTestCase {
         let first = cards.element(boundBy: 0)
         XCTAssertTrue(first.staticTexts["Urgent"].exists, "The first card must be the red one")
         XCTAssertTrue(first.staticTexts["Front brake pads"].exists)
-        XCTAssertTrue(first.images["Photo of Front brake pads"].waitForExistence(timeout: 10),
+        XCTAssertTrue(first.buttons["Open photo of Front brake pads"].waitForExistence(timeout: 10),
                       "The red card shows its annotated frame")
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "report.header").firstMatch.exists,
@@ -450,6 +450,34 @@ final class UITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    func testAReportPhotoOpensTogglesTheArrowAndSwipes() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+
+        let photo = app.buttons.matching(identifier: "report.photo").firstMatch
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "report.header").firstMatch
+            .waitForExistence(timeout: 10))
+        scrollUntil(app, photo.exists && photo.isHittable)
+        photo.tap()
+
+        let counter = app.staticTexts.matching(identifier: "viewer.counter").firstMatch
+        XCTAssertTrue(counter.waitForExistence(timeout: 10), "The viewer should open")
+        XCTAssertTrue(counter.label.hasPrefix("1 of "), counter.label)
+        let arrow = app.buttons.matching(identifier: "viewer.arrow").firstMatch
+        XCTAssertEqual(arrow.value as? String, "On")
+        capture("viewer-arrow-on")
+        arrow.tap()
+        XCTAssertEqual(arrow.value as? String, "Off")
+        capture("viewer-arrow-off")
+
+        app.swipeLeft()
+        XCTAssertTrue(counter.label.hasPrefix("2 of "), counter.label)
+
+        app.buttons.matching(identifier: "viewer.close").firstMatch.tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 5) || counter.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(counter.exists, "The viewer should be closed")
+    }
 
     private func launch(fixture: String) -> XCUIApplication {
         let app = XCUIApplication()
