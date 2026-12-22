@@ -590,6 +590,12 @@ struct ReportCard: Identifiable, Equatable {
     let hasArrow: Bool
     /// The annotated image, else the raw frame, else nothing (missing files are tolerated).
     let imageURL: URL?
+    /// The two stored pictures, each `nil` when its file is missing. The photo viewer switches between them.
+    var rawURL: URL? = nil
+    var annotatedURL: URL? = nil
+    /// Where the arrow points and which moment of the video the photo is, for the viewer's full-size re-read.
+    var box: NormalizedBox? = nil
+    var timestamp: Double? = nil
 
     /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
     var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }
@@ -701,14 +707,17 @@ final class ReportViewModel {
             customerSummary: finding.customerSummary,
             transcript: finding.techTranscript,
             hasArrow: entry.hasArrow,
-            imageURL: imageURL(for: finding.id, revision: revision))
+            imageURL: existing(.annotated(revision, finding.id), revision: revision)
+                ?? existing(.frame(revision, finding.id), revision: revision),
+            rawURL: existing(.frame(revision, finding.id), revision: revision),
+            annotatedURL: existing(.annotated(revision, finding.id), revision: revision),
+            box: entry.box2d.flatMap(NormalizedBox.init(array:)),
+            timestamp: entry.usedTimestamp)
     }
 
-    private func imageURL(for id: String, revision: Int) -> URL? {
+    private func existing(_ file: RunFile, revision: Int) -> URL? {
         guard revision >= 1 else { return nil }
-        let candidates: [RunFile] = [.annotated(revision, id), .frame(revision, id)]
-        return candidates
-            .map { store.url(for: $0, run: runID) }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
+        let url = store.url(for: file, run: runID)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 }
