@@ -117,3 +117,16 @@ struct PhotoViewerModelTests {
         }
     }
 }
+
+@MainActor
+struct LatestOnlyTests {
+    /// A decode cannot be stopped midway, so one finishing after its task was cancelled must not be shown.
+    @Test func aResultThatArrivesAfterItsTaskWasCancelledIsDropped() async {
+        var got: [Int] = []
+        let stale = Task { await LatestOnly.apply({ 1 }, to: { got.append($0) }) }
+        stale.cancel()
+        await stale.value
+        await LatestOnly.apply({ 2 }, to: { got.append($0) })
+        #expect(got == [2])
+    }
+}

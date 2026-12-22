@@ -90,10 +90,11 @@ private struct PhotoPage: View {
         ZoomableImage(image: sharp ?? stored)
             .accessibilityLabel("Photo of \(card.component)")
             .task(id: url) {
-                if let url { stored = await Self.decode(contentsOf: url) }
+                if let url { await LatestOnly.apply({ await Self.decode(contentsOf: url) }, to: { stored = $0 }) }
             }
             .task(id: data) {
-                if let data { sharp = await Self.decode(data) } else { sharp = nil }
+                guard let data else { return sharp = nil }
+                await LatestOnly.apply({ await Self.decode(data) }, to: { sharp = $0 })
             }
     }
 
@@ -105,5 +106,15 @@ private struct PhotoPage: View {
     @concurrent
     private static func decode(_ data: Data) async -> UIImage? {
         UIImage(data: data)?.preparingForDisplay()
+    }
+}
+
+/// Hands a slow result to the view only if the task that asked for it is still the current one.
+enum LatestOnly {
+    @MainActor
+    static func apply<Value: Sendable>(_ work: @Sendable () async -> Value, to assign: (Value) -> Void) async {
+        let value = await work()
+        guard !Task.isCancelled else { return }
+        assign(value)
     }
 }
