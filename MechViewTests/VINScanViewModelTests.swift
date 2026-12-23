@@ -950,6 +950,40 @@ struct AutomaticVINSearchTests {
         #expect(cleanPlusSwap.cardLine == .found)
     }
 
+    @Test func dismissingTheCandidatesKeepsTheLoadedFromVideoLine() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let loaded = try await searched([candidate(honda, .barcodeValid)], in: folder)
+        #expect(loaded.takeVINToLoad() == honda)
+        loaded.dismissCandidates()
+        #expect(loaded.candidates.isEmpty)
+        #expect(loaded.cardLine == .loadedFromVideo)
+        #expect(loaded.takeVINToLoad() == nil, "Not loaded twice")
+
+        let typed = try await searched([candidate(honda, .barcodeValid)], in: folder)
+        typed.dismissCandidates()
+        #expect(typed.cardLine == nil)
+    }
+
+    @Test func oneCleanPhotoReadIsHandedOutOnce() async throws {
+        let model = makeModel(reader: ScanReader(items: textItems("VIN \(honda)")))
+        await model.scan(data: photoData())
+        #expect(model.takePhotoVINToLoad() == honda)
+        #expect(model.takePhotoVINToLoad() == nil, "Once")
+    }
+
+    @Test func aDoubtfulPhotoReadOrAVideoReadIsNotAPhotoLoad() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let swapped = try await searched([candidate(otherVIN, .textValidAfterOneSwap, source: .photo)], in: folder)
+        #expect(swapped.takePhotoVINToLoad() == nil)
+        let two = try await searched(
+            [candidate(honda, .textValid, source: .photo), candidate(otherVIN, .textValid, source: .photo)], in: folder)
+        #expect(two.takePhotoVINToLoad() == nil)
+        let video = try await searched([candidate(honda, .barcodeValid)], in: folder)
+        #expect(video.takePhotoVINToLoad() == nil)
+    }
+
     @Test func theLineTextsAreFixed() {
         #expect(VINScanViewModel.needsCheckingLineText == "A VIN was found in the video but needs checking. Tap to review.")
         #expect(VINScanViewModel.loadedLineText == "VIN read from the video. Check it against the car.")

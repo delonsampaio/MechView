@@ -4,11 +4,20 @@ import SwiftUI
 import UIKit
 
 /// "Scan VIN" in the vehicle sheet: the menu, the camera message, the progress or empty/failure line and the
-/// candidate rows. Picking a candidate only fills the VIN field (`onPick`); the mechanic still taps Look up.
+/// candidate rows. A clean read, or a doubtful one the mechanic confirms, is looked up in one tap (`onConfirm`).
+/// A read with a wrong check digit only fills the field (`onPick`), and so does "Fix it" (`onFix`).
 struct VINScanSection: View {
     let scan: VINScanViewModel
     /// Receives the picked VIN (the sheet puts it in the field).
     let onPick: (String) -> Void
+    /// Fill the field with a doubtful VIN and start typing.
+    let onFix: (String) -> Void
+    /// A photo finished reading: the sheet decides whether its VIN loads by itself.
+    let onPhotoRead: () -> Void
+    /// A clean VIN, or one the mechanic checked against the car: fill the field and look it up.
+    let onConfirm: (String) -> Void
+    /// The VIN already looked up for this report: reading it again leaves nothing to check.
+    var lookedUpVIN: String?
 
     @State private var showsCamera = false
     @State private var showsPhotoPicker = false
@@ -30,7 +39,10 @@ struct VINScanSection: View {
             CameraPicker(
                 onCapture: { image in
                     showsCamera = false
-                    Task { await scan.scan(camera: image) }
+                    Task {
+                        await scan.scan(camera: image)
+                        onPhotoRead()
+                    }
                 },
                 onCancel: { showsCamera = false }
             )
@@ -40,7 +52,10 @@ struct VINScanSection: View {
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             pickerItem = nil
-            Task { await scan.scan(pickerItem: item) }
+            Task {
+                await scan.scan(pickerItem: item)
+                onPhotoRead()
+            }
         }
         // Back from the Settings app: the permission may have changed.
         .onChange(of: scenePhase) { _, phase in
@@ -171,69 +186,142 @@ struct VINScanSection: View {
     private var candidatesList: some View {
         if !scan.candidates.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Possible VINs. Tap one to use it.")
+                Text("Possible VINs. Or type it below.")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 ForEach(scan.candidates) { candidate in
-                    VINCandidateRow(candidate: candidate) { choose(candidate) }
+                    VINCandidateRow(
+                        candidate: candidate, isOnReport: candidate.vin == lookedUpVIN,
+                        onUse: { use(candidate) }, onFix: { fix(candidate) })
                 }
             }
         }
     }
 
-    /// Fills the field and clears the list, keeping the verify note the pick set.
-    private func choose(_ candidate: VINCandidate) {
+    /// Looks the VIN up. A failed check digit is never looked up from here: it only fills the field.
+    private func use(_ candidate: VINCandidate) {
+        let vin = scan.pick(candidate)
+        let note = scan.verifyNote
+        scan.reset()
+        if candidate.checksumMismatch {
+            scan.verifyNote = note
+            onPick(vin)
+        } else {
+            onConfirm(vin)
+        }
+    }
+
+    private func fix(_ candidate: VINCandidate) {
         let vin = scan.pick(candidate)
         let note = scan.verifyNote
         scan.reset()
         scan.verifyNote = note
-        onPick(vin)
+        onFix(vin)
     }
 }
 
 // MARK: - Candidate row
 
-/// One candidate: the VIN, where it was seen, and what the mechanic must check. One accessibility element
-/// group per row; the button inside is at least 44 pt tall.
+/// One candidate: the VIN, where it was seen, and what the mechanic must check. A clean read is picked by the
+/// whole card or its Use button; a doubtful one only by its buttons; one already on the report not at all.
 struct VINCandidateRow: View {
     let candidate: VINCandidate
-    let onTap: () -> Void
+    var isOnReport = false
+    let onUse: () -> Void
+    let onFix: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    static let verifyBadgeText = "Verify characters"
+    static let verifyBadgeText = "Check against the car"
+    static let confirmText = "Yes, it\u{2019}s correct"
+    static let fixText = "Fix it"
+    static let onReportText = "Already on this report"
     static let mismatchBadgeText = "VIN looks mistyped \u{2014} check against the car"
+
+    private var picksOnTap: Bool { !isOnReport && !candidate.needsVerification }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: onTap) {
-                VStack(alignment: .leading, spacing: 4) {
-                    groupedVIN
-                    Text(Self.sourceText(for: candidate))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("VIN \(Self.spelled(candidate.vin)), \(Self.sourceText(for: candidate))")
-            .accessibilityHint("Puts this VIN in the field")
-            if candidate.needsVerification {
-                badge(Self.verifyBadgeText)
-            }
-            if candidate.checksumMismatch {
-                badge(Self.mismatchBadgeText)
+            header
+            if isOnReport {
+                Label(Self.onReportText, systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("vehicle.scanSaved")
+            } else {
+                if candidate.needsVerification { badge(Self.verifyBadgeText) }
+                if candidate.checksumMismatch { badge(Self.mismatchBadgeText) }
+                // Clear of the warning: iOS counts a tap just above a button as a tap on it.
+                if candidate.needsVerification { doubtfulButtons.padding(.top, 10) }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        // The whole card picks the VIN, warnings and edges included.
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+        // Only a read that needs no check is picked by a tap anywhere on its card.
+        .onTapGesture { if picksOnTap { onUse() } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vehicle.scanCandidate")
+    }
+
+    private var header: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            // A mistyped-looking read has no button: VoiceOver picks it from the VIN itself.
+            if candidate.checksumMismatch, picksOnTap {
+                reading
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Puts this VIN in the field")
+                    .accessibilityAction { onUse() }
+            } else {
+                reading
+            }
+            if picksOnTap, !candidate.checksumMismatch {
+                Button(action: onUse) {
+                    Text("Use").font(.headline).frame(minWidth: 44, minHeight: 32)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .accessibilityHint("Looks this VIN up")
+                .accessibilityIdentifier("vehicle.scanUse")
+            }
+        }
+    }
+
+    private var reading: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            groupedVIN
+            Text(Self.sourceText(for: candidate))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("VIN \(Self.spelled(candidate.vin)), \(Self.sourceText(for: candidate))")
+    }
+
+    private var doubtfulButtons: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Button(action: onFix) {
+                Text(Self.fixText).font(.headline).frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityHint("Puts this VIN in the field to correct it")
+            .accessibilityIdentifier("vehicle.scanFix")
+            Button(action: onUse) {
+                Text(Self.confirmText).font(.headline).frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityHint("Looks this VIN up")
+            .accessibilityIdentifier("vehicle.scanConfirm")
+        }
     }
 
     private func badge(_ text: String) -> some View {

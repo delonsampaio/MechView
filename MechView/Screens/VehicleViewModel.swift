@@ -351,6 +351,12 @@ final class VehicleViewModel {
         vinText = suggestedVIN
     }
 
+    /// Drops a half-typed change: the field goes back to the VIN of the car on the report.
+    func discardVINEdit() {
+        guard let vin = record?.vehicle?.vin else { return }
+        vinText = vin
+    }
+
     /// Stops the look-up in flight. Nothing it had not saved yet is saved.
     func cancel() {
         work?.cancel()
