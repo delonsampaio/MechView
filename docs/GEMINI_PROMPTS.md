@@ -395,3 +395,16 @@ Review the PLAN (no code exists yet). Findings ordered by severity, each citing 
 
 Mark any claim about Apple behavior you could not confirm in official docs as "unverified". Do not suggest third-party SDKs or later-milestone features as tasks. Keep the answer under 800 words.
 ```
+
+## [FOR VS CODE GEMINI] Draft Editor design review (2026-12-22) — model: Carbon
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Then read the design @docs/superpowers/specs/2026-12-22-m2-draft-editor-design.md, @CLAUDE.md, and the code it extends: @MechViewKit/Sources/MechViewKit/Models/FindingOverride.swift, @MechViewKit/Sources/MechViewKit/Models/InspectionReport.swift, @MechViewKit/Sources/MechViewKit/Storage/InspectionStore.swift, @MechView/Screens/ReportView.swift, @MechView/Screens/RunViewModels.swift, @MechView/Screens/PhotoViewerModel.swift, @MechView/Media/AnnotatedImageRenderer.swift.
+
+No code exists yet. Findings ordered by severity:
+1. Data model: will edits.json as an overlay hold up (revisions, reruns, retries after a partial run, later advisor review and PDF export)?
+2. Any way to lose the mechanic's edits or show a customer the unedited AI text by mistake?
+3. SwiftUI risks for dragging and resizing a square on an aspect-fit photo on iOS 18+.
+4. Missing behaviour a working mechanic would expect before sending a report. Do not propose later-milestone features as tasks.
+Mark unverified Apple claims as "unverified". Under 600 words.
+```
