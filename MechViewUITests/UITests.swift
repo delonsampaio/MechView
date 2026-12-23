@@ -515,6 +515,49 @@ final class UITests: XCTestCase {
         XCTAssertTrue(restore.waitForNonExistence(timeout: 10), "Restore should bring the finding back")
     }
 
+    func testReportKeepsEditByTheNameAndCountsJumpToTheirSection() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+        let card = app.descendants(matching: .any).matching(identifier: "report.card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let edit = card.buttons["report.edit"]
+        let summary = card.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Your front brake pads")).firstMatch
+        XCTAssertTrue(edit.exists && summary.exists)
+        XCTAssertLessThan(edit.frame.midY, summary.frame.minY, "Edit sits in the band, above the summary")
+
+        let good = app.buttons["report.count.green"]
+        XCTAssertTrue(good.waitForExistence(timeout: 5), "A non-zero tile is a button")
+        good.tap()
+        let header = app.staticTexts["report.section.green"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.isHittable, "Tapping the tile brings that section on screen")
+    }
+
+    func testEditSheetAsksBeforeDiscardingAndSavesFromTheBottom() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+        let edit = app.buttons.matching(identifier: "report.edit").firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        scrollUntil(app, edit.isHittable)
+        edit.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "edit.words").firstMatch.waitForExistence(timeout: 10),
+            "The mechanic's words are on the sheet")
+        let save = app.buttons["edit.save"]
+        XCTAssertFalse(save.isEnabled, "Nothing to save yet")
+        app.buttons["edit.severity.yellow"].tap()
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertGreaterThan(save.frame.midY, app.frame.midY, "Save is within thumb reach")
+
+        app.buttons["edit.cancel"].tap()
+        let discard = app.buttons["Discard changes"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "Cancel asks before throwing changes away")
+        discard.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5), "The sheet closes")
+        XCTAssertFalse(app.descendants(matching: .any)["report.edited"].exists)
+    }
+
     private func launch(fixture: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", fixture]

@@ -14,6 +14,8 @@ final class EditFindingViewModel: Identifiable {
     let isEdited: Bool
     /// The picture as it is on the report.
     let imageURL: URL?
+    /// What the mechanic said, to check the text against.
+    let transcript: String
     private(set) var errorMessage: String?
     private(set) var isSaving = false
 
@@ -31,6 +33,7 @@ final class EditFindingViewModel: Identifiable {
         measuredValue = card.measuredValue ?? ""
         isEdited = card.isEdited
         imageURL = card.imageURL
+        transcript = card.transcript
         start = FindingOverride.make(
             original: original, component: card.component, severity: card.severity,
             customerSummary: card.customerSummary, measuredValue: card.measuredValue ?? "")

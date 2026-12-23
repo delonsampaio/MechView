@@ -23,6 +23,8 @@ struct ReportView: View {
     @State private var vehicleLoaded = false
     /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
     @State private var containerHeight: CGFloat = 0
+    /// Lets a count tile jump to its section.
+    @State private var position = ScrollPosition()
 
     init(
         model: ReportViewModel,
@@ -73,6 +75,8 @@ struct ReportView: View {
                 }
             }
         }
+        .scrollPosition($position)
+        .background(Color(.systemGroupedBackground))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
@@ -179,7 +183,7 @@ struct ReportView: View {
     private var maxPhotoHeight: CGFloat {
         containerHeight > 0 ? containerHeight * Self.photoHeightShare : .infinity
     }
-    static let photoHeightShare: CGFloat = 0.6
+    static let photoHeightShare: CGFloat = 0.35
 
     private var loadedContent: some View {
         LazyVStack(alignment: .leading, spacing: 16, pinnedViews: []) {
@@ -190,9 +194,17 @@ struct ReportView: View {
                     .accessibilityIdentifier("report.date")
             }
             vehicleCard
-            CountsHeader(counts: model.counts)
+            CountsHeader(counts: model.counts) { severity in
+                withAnimation { position.scrollTo(id: severity, anchor: .top) }
+            }
             droppedNote
             ForEach(model.sections) { section in
+                Text("\(section.severity.label) (\(section.cards.count))")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("report.section.\(section.severity.rawValue)")
+                    .id(section.severity)
                 ForEach(section.cards) { card in
                     FindingCardView(
                         card: card, maxPhotoHeight: maxPhotoHeight,
@@ -202,12 +214,14 @@ struct ReportView: View {
             }
             removedList
         }
+        .scrollTargetLayout()
         .padding(16)
     }
 }
 
 private struct CountsHeader: View {
     let counts: [SeverityCount]
+    let onSelect: (Severity) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Three tiles side by side normally; stacked at accessibility sizes so no label truncates.
@@ -220,6 +234,7 @@ private struct CountsHeader: View {
     var body: some View {
         layout {
             ForEach(counts, id: \.severity) { entry in
+                Button { onSelect(entry.severity) } label: {
                 VStack(spacing: 2) {
                     Text("\(entry.count)").font(.title.weight(.bold))
                     Text(entry.severity.label).font(.caption)
@@ -231,8 +246,15 @@ private struct CountsHeader: View {
                     entry.count == 0 ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(entry.severity.color),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityElement(children: .combine)
+                }
+                .buttonStyle(.plain)
+                // An empty section has nowhere to jump to.
+                .allowsHitTesting(entry.count > 0)
+                .accessibilityIdentifier("report.count.\(entry.severity.rawValue)")
             }
         }
+        // Contain, or this identifier would replace the tiles' own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("report.header")
     }
 }
@@ -254,7 +276,7 @@ private struct FindingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 image
                 if card.showsNoArrowNote {
-                    Label("Photo shown without an arrow.", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                    Text("Photo shown without an arrow.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -267,23 +289,16 @@ private struct FindingCardView: View {
                         .padding(.top, 4)
                 }
                 .accessibilityIdentifier("report.transcript")
-                HStack {
-                    if card.isEdited {
-                        Label("Edited", systemImage: "pencil")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("report.edited")
-                    }
-                    Spacer()
-                    Button("Edit", action: onEdit)
-                        .buttonStyle(.bordered)
-                        .accessibilityLabel("Edit \(card.component)")
-                        .accessibilityIdentifier("report.edit")
+                if card.isEdited {
+                    Label("Edited", systemImage: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("report.edited")
                 }
             }
             .padding(14)
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("report.card")
@@ -304,6 +319,20 @@ private struct FindingCardView: View {
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
             Text(card.severity.label).font(.caption.weight(.bold))
+            Button(action: onEdit) {
+                Text("Edit")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(.label))
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 44, minHeight: 36)
+                    .background(Color(.systemBackground), in: Capsule())
+                    // The tap area is taller than the pill.
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit \(card.component)")
+            .accessibilityIdentifier("report.edit")
         }
         .foregroundStyle(card.severity.onColor)
         .padding(.horizontal, 14)
@@ -329,6 +358,15 @@ private struct FindingCardView: View {
             switch phase {
             case .success(let image):
                 image.resizable().scaledToFit()
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: maxPhotoHeight)
             case .failure:
                 EmptyView()

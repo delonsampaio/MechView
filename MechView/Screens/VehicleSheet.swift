@@ -13,9 +13,12 @@ struct VehicleReportCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Vehicle", systemImage: "car.fill")
-                .font(.headline)
-            summary
+            // With no vehicle yet the card is just the button, so the findings start higher up.
+            if hasVehicle {
+                Label("Vehicle", systemImage: "car.fill")
+                    .font(.headline)
+                summary
+            }
             searchLine
                 .onChange(of: scan?.cardLine) { _, line in
                     // VoiceOver hears the result without having to find the line.
@@ -41,9 +44,9 @@ struct VehicleReportCard: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("report.addVehicle")
         }
-        .padding(14)
+        .padding(hasVehicle ? 14 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("report.vehicleCard")
     }
@@ -121,10 +124,6 @@ struct VehicleReportCard: View {
                 .accessibilityLabel("VIN \(VehicleStyle.spelled(vin))")
             Text("VIN saved. Open the vehicle to look it up.").font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text("Add the VIN to see the vehicle details and recalls for this model.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 

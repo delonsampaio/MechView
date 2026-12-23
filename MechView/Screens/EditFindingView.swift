@@ -6,6 +6,9 @@ struct EditFindingView: View {
     @State var model: EditFindingViewModel
     let onClose: () -> Void
     @State private var confirmsReset = false
+    @State private var confirmsDiscard = false
+    @FocusState private var typing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -13,31 +16,23 @@ struct EditFindingView: View {
                 if let error = model.errorMessage {
                     Text(error).foregroundStyle(.red).accessibilityIdentifier("edit.error")
                 }
+                reference
                 Section("Part") {
                     TextField("Part name", text: $model.component)
+                        .focused($typing)
                         .accessibilityIdentifier("edit.component")
-                }
-                Section("Severity") {
-                    Picker("Severity", selection: $model.severity) {
-                        ForEach(Severity.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("edit.severity")
-                }
-                Section("Summary for the customer") {
-                    TextField("Summary", text: $model.summary, axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityIdentifier("edit.summary")
                 }
                 Section("Measured value") {
                     TextField("None", text: $model.measuredValue)
+                        .focused($typing)
                         .accessibilityIdentifier("edit.measured")
                 }
-                if let url = model.imageURL {
-                    Section("Photo") {
-                        AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
-                            .frame(maxWidth: .infinity, maxHeight: 220)
-                    }
+                Section("Severity") { severityButtons }
+                Section("Summary for the customer") {
+                    TextField("Summary", text: $model.summary, axis: .vertical)
+                        .lineLimit(3...8)
+                        .focused($typing)
+                        .accessibilityIdentifier("edit.summary")
                 }
                 Section {
                     Button("Remove finding", role: .destructive) { run(model.remove) }
@@ -56,20 +51,92 @@ struct EditFindingView: View {
                 // One write at a time.
                 .disabled(model.isSaving)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit finding")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onClose).accessibilityIdentifier("edit.cancel")
+                    Button("Cancel") {
+                        if model.isDirty { confirmsDiscard = true } else { onClose() }
+                    }
+                    .accessibilityIdentifier("edit.cancel")
+                    .confirmationDialog(
+                        "Discard your changes?", isPresented: $confirmsDiscard, titleVisibility: .visible
+                    ) {
+                        Button("Discard changes", role: .destructive, action: onClose)
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { run(model.save) }
-                        .disabled(!model.canSave)
-                        .accessibilityIdentifier("edit.save")
+                // Closes the keyboard. Not on the keyboard's own bar, which lands on top of Save changes.
+                if typing {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { typing = false }.accessibilityIdentifier("edit.done")
+                    }
                 }
+            }
+            // At the bottom, where a thumb reaches.
+            .safeAreaInset(edge: .bottom) {
+                Button { run(model.save) } label: {
+                    Text("Save changes").font(.headline).frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canSave || !model.isDirty)
+                .accessibilityIdentifier("edit.save")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.bar)
             }
         }
         .interactiveDismissDisabled(model.isDirty)
+    }
+
+    /// The photo and the mechanic's words, to check the text against.
+    private var reference: some View {
+        Section {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            layout {
+                if let url = model.imageURL {
+                    AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+                        .frame(width: 90, height: 140)
+                        .accessibilityLabel("Photo of this finding")
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your words").font(.caption).foregroundStyle(.secondary)
+                    Text(model.transcript).font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("edit.words")
+            }
+        }
+    }
+
+    private var severityButtons: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            ForEach(Severity.allCases, id: \.self) { severity in
+                let chosen = model.severity == severity
+                Button { model.severity = severity } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: severity.systemImage)
+                        Text(severity.label).font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .foregroundStyle(chosen ? AnyShapeStyle(severity.onColor) : AnyShapeStyle(.primary))
+                    .background(
+                        chosen ? AnyShapeStyle(severity.color) : AnyShapeStyle(Color(.tertiarySystemFill)),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                // Borderless styles keep each button its own tap target inside a Form row.
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+                .accessibilityIdentifier("edit.severity.\(severity.rawValue)")
+            }
+        }
+        .sensoryFeedback(.selection, trigger: model.severity)
     }
 
     /// Closes only when the change was written.
