@@ -171,3 +171,10 @@ The two-frame rule failed on the phone: the same clip gives the same plate read 
 - [ ] Reset to original brings back the AI's text.
 - [ ] With unsaved changes, swiping the sheet down does not close it.
 - [ ] Prompt Playground warns before re-running an edited report.
+
+## Draft Editor stage 2: phone checks
+- [ ] Edit, then "Move square or change frame": the square opens where it is on the report; Done without touching changes nothing.
+- [ ] Drag the square and each corner; small squares and corners at the photo's edge can still be grabbed.
+- [ ] Pick frames from the strip (real video): the photo follows, upright, and the square stays put.
+- [ ] Save: the report and full-screen photo show the new frame with the square exactly where it was put.
+- [ ] Remove the square, save; add it again; Reset to original brings back the AI's picture.

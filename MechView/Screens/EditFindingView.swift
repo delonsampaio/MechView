@@ -1,5 +1,6 @@
 import MechViewKit
 import SwiftUI
+import UIKit
 
 /// The sheet for correcting one finding. Nothing is written until Save, Remove or Reset.
 struct EditFindingView: View {
@@ -7,6 +8,7 @@ struct EditFindingView: View {
     let onClose: () -> Void
     @State private var confirmsReset = false
     @State private var confirmsDiscard = false
+    @State private var adjuster: SquareAdjusterModel?
     @FocusState private var typing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -87,6 +89,11 @@ struct EditFindingView: View {
             }
         }
         .interactiveDismissDisabled(model.isDirty)
+        .fullScreenCover(item: $adjuster) { adjusting in
+            SquareAdjusterView(
+                model: adjusting, onCancel: { adjuster = nil },
+                onDone: { Task { await model.apply(adjusting); adjuster = nil } })
+        }
     }
 
     /// The photo and the mechanic's words, to check the text against.
@@ -96,7 +103,11 @@ struct EditFindingView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             layout {
-                if let url = model.imageURL {
+                if let data = model.preview, let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(width: 90, height: 140)
+                        .accessibilityLabel("Photo as it will look")
+                } else if let url = model.imageURL {
                     AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
                         .frame(width: 90, height: 140)
                         .accessibilityLabel("Photo of this finding")
@@ -108,6 +119,12 @@ struct EditFindingView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("edit.words")
+            }
+            if model.imageURL != nil {
+                Button("Move square or change frame", systemImage: "crop") { adjuster = model.makeAdjuster() }
+                    .frame(minHeight: 44)
+                    .disabled(model.isSaving)
+                    .accessibilityIdentifier("edit.adjust")
             }
         }
     }

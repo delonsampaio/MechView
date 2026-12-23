@@ -558,6 +558,36 @@ final class UITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["report.edited"].exists)
     }
 
+    func testAdjustingTheSquareAndSaving() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+        let edit = app.buttons.matching(identifier: "report.edit").firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let adjust = app.buttons["edit.adjust"]
+        XCTAssertTrue(adjust.waitForExistence(timeout: 10), "The sheet offers the adjuster")
+        adjust.tap()
+        let photo = app.descendants(matching: .any)["adjust.photo"]
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        capture("adjuster")
+        app.buttons["adjust.remove"].tap()
+        app.buttons["adjust.add"].tap()
+        let middle = photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.1, thenDragTo: photo.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)))
+        capture("adjuster-moved")
+        app.buttons["adjust.done"].tap()
+
+        let save = app.buttons["edit.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        XCTAssertTrue(save.isEnabled, "A moved square is a change to save")
+        capture("edit-after-adjust")
+        save.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["report.edited"].waitForExistence(timeout: 10),
+            "The card is marked Edited")
+        capture("report-after-adjust")
+    }
+
     private func launch(fixture: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", fixture]
