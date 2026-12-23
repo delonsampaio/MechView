@@ -243,12 +243,27 @@ final class UITests: XCTestCase {
         let card = app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "A decoded vehicle should show its card")
         XCTAssertTrue(card.staticTexts["Vehicle 2011 BMW X3"].exists, "The card is headed by year, make and model")
-        XCTAssertFalse(
-            card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "VIN")).firstMatch.exists,
-            "The VIN already in the field is not repeated on the card")
-
+        XCTAssertTrue(carVIN(in: app, "1HGCM82633A004352").exists, "The card shows the VIN")
+        XCTAssertFalse(field.exists, "The entry controls are put away once the car is looked up")
         XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "No look-up button for the car just looked up")
-        XCTAssertLessThan(card.frame.minY, field.frame.minY, "The car sits above the entry controls")
+
+        // Change opens them under the card, above the recalls; Cancel puts them away again.
+        let change = app.buttons["vehicle.change"]
+        XCTAssertTrue(change.exists && change.isHittable, "Change is on the card, without scrolling")
+        change.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertLessThan(card.frame.minY, field.frame.minY, "The car stays above the entry controls")
+        let recalls = app.descendants(matching: .any).matching(identifier: "vehicle.recallsHeader").firstMatch
+        if recalls.exists { XCTAssertLessThan(field.frame.minY, recalls.frame.minY, "Entry sits above the recalls") }
+        XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "Nothing to look up until the VIN changes")
+        field.tap()
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(app.buttons["vehicle.lookUp"].waitForExistence(timeout: 5))
+        app.navigationBars.firstMatch.tap()
+        capture("vehicle-change")
+        app.buttons["vehicle.changeCancel"].tap()
+        XCTAssertFalse(field.waitForExistence(timeout: 2), "Cancel closes the entry controls")
+        XCTAssertTrue(carVIN(in: app, "1HGCM82633A004352").exists, "Cancel keeps the car")
 
         let note = "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
             + "Check the VIN at nhtsa.gov/recalls."
@@ -292,7 +307,7 @@ final class UITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 10), "One tap looks a clean VIN up")
         XCTAssertFalse(candidates.firstMatch.exists, "The list closes after a pick")
         XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "Nothing left to look up")
-        XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1HGCM82633A004352")
+        XCTAssertTrue(carVIN(in: app, "1HGCM82633A004352").exists, "The picked VIN is the car's")
         XCTAssertFalse(
             app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists, "A barcode read needs no check note")
         capture("scan-picked")
@@ -396,7 +411,7 @@ final class UITests: XCTestCase {
         XCTAssertFalse(spokenFree(app.textFields["vehicle.vinField"].value).contains("1M8"), "Nothing filled")
         confirm.tap()
         XCTAssertFalse(candidates.firstMatch.waitForExistence(timeout: 2), "The list closes")
-        XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1M8GDM9AXKP042788")
+        XCTAssertTrue(carVIN(in: app, "1M8GDM9AXKP042788").waitForExistence(timeout: 10), "Looked up")
         XCTAssertFalse(app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists, "No second warning")
         app.buttons["vehicle.done"].tap()
         let open = app.buttons["report.addVehicle"]
@@ -405,6 +420,7 @@ final class UITests: XCTestCase {
 
         // Found again once it is on the report: nothing left to check or confirm.
         open.tap()
+        app.buttons["vehicle.change"].tap()
         chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
         XCTAssertTrue(
             app.descendants(matching: .any)["vehicle.scanSaved"].waitForExistence(timeout: 10),
@@ -635,6 +651,12 @@ final class UITests: XCTestCase {
     /// The VIN field's value is spelled out for VoiceOver ("1 H G ..."); this drops the spaces.
     private func spokenFree(_ value: Any?) -> String {
         (value as? String)?.replacingOccurrences(of: " ", with: "") ?? ""
+    }
+
+    /// The VIN line on the car card (read out one character at a time).
+    private func carVIN(in app: XCUIApplication, _ vin: String) -> XCUIElement {
+        let spelled = "VIN " + vin.map(String.init).joined(separator: " ")
+        return app.staticTexts.matching(NSPredicate(format: "label == %@", spelled)).firstMatch
     }
 
     private func openVehicleSheet(in app: XCUIApplication) {

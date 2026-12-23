@@ -427,6 +427,25 @@ struct VehicleViewModelTests {
         #expect(await provider.recallsCalls == [nil])
     }
 
+    @Test func discardingAnEditPutsTheCarsVINBackInTheField() async throws {
+        let rig = VehicleRig()
+        defer { rig.cleanUp() }
+        let run = try await rig.makeRun()
+        let provider = FakeVehicleProvider(decode: [.success(vehicle())])
+        let model = VehicleViewModel(runID: run, store: rig.store, provider: provider)
+
+        model.vinText = "1HG"
+        model.discardVINEdit()
+        #expect(model.vinText == "1HG", "With no car there is nothing to go back to")
+
+        model.vinText = validVIN
+        await model.lookUp()
+        model.vinText = "1HGCM82633A00435"
+        model.discardVINEdit()
+        #expect(model.vinText == validVIN)
+        #expect(await provider.decodeCalls.count == 1, "Nothing is sent")
+    }
+
     @Test func setsScopeVehicleIdWithoutWipingOtherScopeFields() async throws {
         let rig = VehicleRig()
         defer { rig.cleanUp() }
