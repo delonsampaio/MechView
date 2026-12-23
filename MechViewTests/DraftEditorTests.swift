@@ -23,6 +23,29 @@ private final class MarkingAnnotator: Annotating, @unchecked Sendable {
     }
 }
 
+/// Hands back the time as the picture, so a test can see which moment was read.
+private final class FakeStrip: FrameStripReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var holdsNext = false
+    private var held: CheckedContinuation<Void, Never>?
+    var fails = false
+
+    func holdNext() { lock.withLock { holdsNext = true } }
+    var isHolding: Bool { lock.withLock { held != nil } }
+    func release() {
+        lock.withLock { let c = held; held = nil; return c }?.resume()
+    }
+
+    func thumbnail(original: URL, atSeconds seconds: Double) async throws -> Data { Data("t\(seconds)".utf8) }
+
+    func frame(original: URL, atSeconds seconds: Double) async throws -> Data {
+        let hold = lock.withLock { let h = holdsNext; holdsNext = false; return h }
+        if hold { await withCheckedContinuation { c in lock.withLock { held = c } } }
+        if fails { throw CocoaError(.fileReadCorruptFile) }
+        return Data("frame\(seconds)".utf8)
+    }
+}
+
 private actor ReportOnlyPipeline: PipelineControlling {
     let report: InspectionReport
     init(_ report: InspectionReport) { self.report = report }
@@ -40,6 +63,7 @@ private struct Rig {
     let run: UUID
     let model: ReportViewModel
     let annotator = MarkingAnnotator()
+    let strip = FakeStrip()
 
     init() async throws {
         store = FileInspectionStore(root: folder.appendingPathComponent("Inspections"))
@@ -71,7 +95,7 @@ private struct Rig {
             try await store.write(Data("old".utf8), .annotated(1, id), run: run)
         }
         model = ReportViewModel(
-            runID: run, store: store, pipeline: ReportOnlyPipeline(report), annotator: annotator)
+            runID: run, store: store, pipeline: ReportOnlyPipeline(report), annotator: annotator, frames: strip)
         await model.load()
     }
 
@@ -330,5 +354,107 @@ struct DraftEditorTests {
         let back = try card(rig)
         #expect(back.box?.array == [1, 2, 3, 4] && back.timestamp == 5 && !back.isExactBox)
         #expect(back.imageURL == rig.store.url(for: .annotated(1, "f1"), run: rig.run))
+    }
+
+    // MARK: Adjuster
+
+    private func realFrame(_ rig: Rig) async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 1000), format: format)
+            .jpegData(withCompressionQuality: 0.8) { $0.fill(CGRect(x: 0, y: 0, width: 1000, height: 1000)) }
+        try await rig.store.write(jpeg, .frame(1, "f1"), run: rig.run)
+    }
+
+    private func adjuster(_ editor: EditFindingViewModel) async throws -> SquareAdjusterModel {
+        let adjuster = try #require(editor.makeAdjuster())
+        await adjuster.load()
+        return adjuster
+    }
+
+    @Test func theStripCoversFiveSecondsEachSideInsideTheVideo() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let model = try await adjuster(try editor(rig))
+        #expect(model.times.first == 0 && model.times.last == 10 && model.times.count == 41)
+        #expect(model.selectedTime == 5)
+    }
+
+    @Test func itOpensOnTheSquareAsDrawnAndDoneAloneChangesNothing() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await realFrame(rig)
+        let edit = try editor(rig)
+        let model = try await adjuster(edit)
+        // The AI's tiny box is drawn padded to the minimum outline.
+        let shown = try #require(model.box)
+        #expect(shown[2] - shown[0] >= 190 && shown[3] - shown[1] >= 190)
+
+        await edit.apply(model)
+
+        #expect(edit.squareBox == nil && edit.frame == nil && !edit.isDirty)
+    }
+
+    @Test func aMovedSquareAndAPickedFrameReachTheEditor() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await realFrame(rig)
+        let edit = try editor(rig)
+        let model = try await adjuster(edit)
+        model.setBox([10, 20, 300, 400])
+        await model.select(7.25)
+
+        await edit.apply(model)
+
+        #expect(edit.squareBox == [10, 20, 300, 400])
+        #expect(edit.frame == PickedFrame(timestamp: 7.25, jpeg: Data("frame7.25".utf8)))
+        #expect(edit.isDirty && edit.preview != nil)
+    }
+
+    @Test func removingAndAddingTheSquare() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await realFrame(rig)
+        let edit = try editor(rig)
+        let model = try await adjuster(edit)
+        model.removeSquare()
+        await edit.apply(model)
+        #expect(edit.squareBox == [])
+
+        let again = try await adjuster(edit)
+        #expect(again.box == nil)
+        again.addSquare()
+        #expect(again.box == SquareGeometry.newSquare)
+    }
+
+    @Test func noVideoMeansNoStrip() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try FileManager.default.removeItem(at: rig.store.url(for: .original("original.mov"), run: rig.run))
+        let model = try await adjuster(try editor(rig))
+        #expect(model.times.isEmpty && model.photo != nil)
+    }
+
+    @Test func aSlowOlderPickDoesNotReplaceANewerOne() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let model = try await adjuster(try editor(rig))
+        rig.strip.holdNext()
+        let slow = Task { await model.select(6) }
+        while !rig.strip.isHolding { await Task.yield() }
+        await model.select(7)
+        rig.strip.release()
+        await slow.value
+        #expect(model.selectedTime == 7 && model.photo == Data("frame7.0".utf8))
+    }
+
+    @Test func aFrameThatCannotBeReadKeepsTheCurrentOne() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let model = try await adjuster(try editor(rig))
+        let before = model.photo
+        rig.strip.fails = true
+        await model.select(7)
+        #expect(model.selectedTime == 5 && model.photo == before && model.errorMessage != nil)
     }
 }

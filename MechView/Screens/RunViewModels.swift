@@ -661,11 +661,13 @@ final class ReportViewModel {
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let redactor: TextRedactor
     @ObservationIgnored private let annotator: any Annotating
+    @ObservationIgnored private let frames: any FrameStripReading
 
     init(
         runID: UUID, store: any InspectionStore, pipeline: any PipelineControlling,
-        redactor: TextRedactor = TextRedactor(), annotator: any Annotating = AnnotatedImageRenderer()
+        redactor: TextRedactor = TextRedactor(), annotator: any Annotating = AnnotatedImageRenderer(), frames: any FrameStripReading = VideoFrameStrip()
     ) {
+        self.frames = frames
         self.annotator = annotator
         self.runID = runID
         self.store = store
@@ -714,6 +716,28 @@ final class ReportViewModel {
         guard let original = report?.findings.first(where: { $0.finding.id == id })?.finding,
               let card = (sections.flatMap(\.cards) + removed).first(where: { $0.id == id }) else { return nil }
         return EditFindingViewModel(report: self, original: original, card: card, saved: edits[findingID: id])
+    }
+
+    func makeAdjuster(
+        for original: Finding, squareBox: [Int]?, pending: PickedFrame?, severity: Severity
+    ) -> SquareAdjusterModel? {
+        let id = original.id
+        guard let entry = report?.findings.first(where: { $0.finding.id == id }) else { return nil }
+        let savedTime = edits[findingID: id]?.frameTimestamp
+        let source: RunFile = savedTime.map { .editedFrame(revision, id, Self.milliseconds($0)) } ?? .frame(revision, id)
+        let baseTime = entry.usedTimestamp ?? original.timestampSeconds
+        return SquareAdjusterModel(
+            id: id, severity: severity, squareBox: squareBox, aiBox: entry.box2d, baseTime: baseTime,
+            currentTime: pending?.timestamp ?? savedTime ?? baseTime, pendingFrame: pending?.jpeg,
+            photoURL: store.url(for: source, run: runID), runID: runID, store: store, frames: frames)
+    }
+
+    /// The edit sheet's picture after an adjustment: the frame with the square exactly where it was put.
+    func preview(_ photo: Data, box: [Int]?, severity: Severity) async -> Data {
+        guard let box, let normalized = NormalizedBox(array: box),
+              let drawn = try? await annotator.annotate(
+                frameJPEG: photo, box: normalized, severity: severity, exact: true) else { return photo }
+        return drawn
     }
 
     func restore(_ id: String) async {

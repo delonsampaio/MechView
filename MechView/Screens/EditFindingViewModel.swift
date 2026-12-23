@@ -26,6 +26,8 @@ final class EditFindingViewModel: Identifiable {
     var squareBox: [Int]?
     /// A newly picked frame; `nil` keeps whatever is saved.
     var frame: PickedFrame?
+    /// The picture as it will look, once the adjuster changed something.
+    private(set) var preview: Data?
     private(set) var errorMessage: String?
     private(set) var isSaving = false
 
@@ -55,6 +57,22 @@ final class EditFindingViewModel: Identifiable {
         start.squareBox = saved?.squareBox
         start.frameTimestamp = saved?.frameTimestamp
         self.start = start
+    }
+
+    /// `nil` when the finding has no photo to work on.
+    func makeAdjuster() -> SquareAdjusterModel? {
+        guard imageURL != nil else { return nil }
+        return report.makeAdjuster(for: original, squareBox: squareBox, pending: frame, severity: severity)
+    }
+
+    /// Takes over what was changed in the adjuster.
+    func apply(_ adjuster: SquareAdjusterModel) async {
+        if adjuster.boxChanged { squareBox = adjuster.box ?? [] }
+        if adjuster.frameChanged, let photo = adjuster.photo {
+            frame = PickedFrame(timestamp: adjuster.selectedTime, jpeg: photo)
+        }
+        guard adjuster.boxChanged || adjuster.frameChanged, let photo = adjuster.photo else { return }
+        preview = await report.preview(photo, box: adjuster.box, severity: severity)
     }
 
     private var draft: FindingOverride {
