@@ -422,3 +422,13 @@ Give, ordered by impact:
 3. For each, one concrete SwiftUI-native fix (iOS 18+), with a small text sketch where layout changes.
 Do not propose new features (PDF, sharing, moving the arrow square and frame picking are already planned). No code. Under 600 words.
 ```
+
+## [FOR VS CODE GEMINI] UI/UX review, remaining screens (model: Carbon)
+
+```
+Act as a read-only UX reviewer. First read @GEMINI.md and follow its rules. Open and look at these screenshots: @docs/ui-review/round2/1-home.png, @docs/ui-review/round2/2-vehicle-sheet.png, @docs/ui-review/round2/3-photo-viewer.png, @docs/ui-review/round2/4-failed.png, @docs/ui-review/round2/5-partial.png. If you cannot see the images, say so and stop. Then read @MechView/Screens/HomeView.swift, @MechView/Screens/VehicleSheet.swift, @MechView/Screens/VINScanViews.swift, @MechView/Screens/PhotoViewer.swift and @MechView/Screens/ProcessingView.swift.
+
+User: an independent auto mechanic, on an iPhone, on a shop floor, often one-handed with dirty hands. They record a walkaround, wait for the report, add the vehicle, and check photos. The owner found the report and edit screens unintuitive; those are already redone, so match them: actions within thumb reach, large targets, plain words. The photos and data are test placeholders.
+
+Give findings ordered by impact across all screens. For each: the screen, what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+), with a small text sketch where layout changes. Say which screens are fine as they are. Do not propose new features. The Prompt Playground is a developer tool: skip it. No code. Under 600 words.
+```
