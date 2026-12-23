@@ -408,3 +408,17 @@ No code exists yet. Findings ordered by severity:
 4. Missing behaviour a working mechanic would expect before sending a report. Do not propose later-milestone features as tasks.
 Mark unverified Apple claims as "unverified". Under 600 words.
 ```
+
+## [FOR VS CODE GEMINI] Report and edit screen UI/UX review (model: Carbon)
+
+```
+Act as a read-only UX reviewer. First read @GEMINI.md and follow its rules. Open and look at these screenshots: @docs/ui-review/1-report-top.png, @docs/ui-review/2-report-middle.png, @docs/ui-review/3-edit-top.png, @docs/ui-review/4-edit-bottom.png, @docs/ui-review/5-report-bottom-removed.png. If you cannot see the images, say so and stop. Then read @MechView/Screens/ReportView.swift and @MechView/Screens/EditFindingView.swift.
+
+User: an independent auto mechanic, on an iPhone, on a shop floor, often one-handed with dirty hands. They check the AI's findings, correct them, then show the report to a customer (sharing/PDF comes later). The owner says these two screens do not feel intuitive. The photos are flat test placeholders; ignore their content.
+
+Give, ordered by impact:
+1. What confuses or slows the user on the report screen.
+2. The same for the edit screen.
+3. For each, one concrete SwiftUI-native fix (iOS 18+), with a small text sketch where layout changes.
+Do not propose new features (PDF, sharing, moving the arrow square and frame picking are already planned). No code. Under 600 words.
+```
