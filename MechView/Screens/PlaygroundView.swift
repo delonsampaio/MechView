@@ -211,6 +211,8 @@ struct PlaygroundView: View {
 
     // MARK: Re-run
 
+    @State private var confirmsRerun = false
+
     private var rerunSection: some View {
         Section {
             Picker("Run", selection: runSelection) {
@@ -224,7 +226,7 @@ struct PlaygroundView: View {
                 Text("No run with an uploaded video yet.").font(.footnote).foregroundStyle(.secondary)
             }
             Button {
-                model.startRerun()
+                if model.hasEdits { confirmsRerun = true } else { model.startRerun() }
             } label: {
                 HStack {
                     Text("Re-run Pass 1")
@@ -233,6 +235,12 @@ struct PlaygroundView: View {
             }
             .disabled(!model.canRerun)
             .accessibilityIdentifier("playground.rerun")
+            .confirmationDialog(
+                "This report has your edits. A re-run makes a new report without them.",
+                isPresented: $confirmsRerun, titleVisibility: .visible
+            ) {
+                Button("Re-run anyway") { model.startRerun() }
+            }
             if let status = model.rerunStatus {
                 Text(status).font(.footnote).foregroundStyle(.secondary)
             }

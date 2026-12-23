@@ -19,6 +19,7 @@ struct ReportView: View {
     @State private var scanSource: RunScanSource?
     @State private var showsVehicleSheet = false
     @State private var viewer: PhotoViewerModel?
+    @State private var editor: EditFindingViewModel?
     @State private var vehicleLoaded = false
     /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
     @State private var containerHeight: CGFloat = 0
@@ -114,6 +115,9 @@ struct ReportView: View {
         .fullScreenCover(item: $viewer) { model in
             PhotoViewer(model: model, onClose: { viewer = nil })
         }
+        .sheet(item: $editor) { model in
+            EditFindingView(model: model, onClose: { editor = nil })
+        }
         // A scan stops when the sheet closes. Not `.onDisappear`: that also fires while the camera is on screen.
         .sheet(isPresented: $showsVehicleSheet, onDismiss: { scanSource?.scan?.cancel() }) {
             if let vehicle {
@@ -146,6 +150,25 @@ struct ReportView: View {
         }
     }
 
+    @ViewBuilder
+    private var removedList: some View {
+        if !model.removed.isEmpty {
+            // No identifier on the group: it would replace the Restore buttons' own.
+            DisclosureGroup("Removed (\(model.removed.count))") {
+                ForEach(model.removed) { card in
+                    HStack {
+                        Text(card.component)
+                        Spacer()
+                        Button("Restore") { Task { await model.restore(card.id) } }
+                            .accessibilityLabel("Restore \(card.component)")
+                            .accessibilityIdentifier("report.restore")
+                    }
+                    .padding(.top, 8)
+                }
+            }
+        }
+    }
+
     /// A portrait photo would take over the screen; it gets at most this much. No cap until the height is known.
     private var maxPhotoHeight: CGFloat {
         containerHeight > 0 ? containerHeight * Self.photoHeightShare : .infinity
@@ -165,11 +188,13 @@ struct ReportView: View {
             droppedNote
             ForEach(model.sections) { section in
                 ForEach(section.cards) { card in
-                    FindingCardView(card: card, maxPhotoHeight: maxPhotoHeight) {
-                        viewer = makePhotoViewer(model.sections, card.id)
-                    }
+                    FindingCardView(
+                        card: card, maxPhotoHeight: maxPhotoHeight,
+                        onOpenPhoto: { viewer = makePhotoViewer(model.sections, card.id) },
+                        onEdit: { editor = model.makeEditor(for: card.id) })
                 }
             }
+            removedList
         }
         .padding(16)
     }
@@ -211,6 +236,7 @@ private struct FindingCardView: View {
     /// The tallest the photo may be (portrait frames are otherwise ~70% of the screen).
     let maxPhotoHeight: CGFloat
     let onOpenPhoto: () -> Void
+    let onEdit: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -235,6 +261,19 @@ private struct FindingCardView: View {
                         .padding(.top, 4)
                 }
                 .accessibilityIdentifier("report.transcript")
+                HStack {
+                    if card.isEdited {
+                        Label("Edited", systemImage: "pencil")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("report.edited")
+                    }
+                    Spacer()
+                    Button("Edit", action: onEdit)
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Edit \(card.component)")
+                        .accessibilityIdentifier("report.edit")
+                }
             }
             .padding(14)
         }

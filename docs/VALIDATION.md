@@ -162,3 +162,12 @@ The two-frame rule failed on the phone: the same clip gives the same plate read 
 - [ ] A second or so after opening, the photo gets sharper without zoom or position jumping (4K video).
 - [ ] Arrow off and on, before and after the sharper frame arrives.
 - [ ] A portrait video's photo is upright.
+
+## Draft Editor stage 1: phone checks
+- [ ] Edit the summary and part name, Save: the card shows them with an "Edited" mark, also after closing and reopening the app.
+- [ ] Change the colour: the card moves to its group, the counts change, the arrow takes the new colour, and the Home list matches.
+- [ ] Clear the measured value: the "Measured" line goes away.
+- [ ] Remove a finding, then restore it from "Removed (n)".
+- [ ] Reset to original brings back the AI's text.
+- [ ] With unsaved changes, swiping the sheet down does not close it.
+- [ ] Prompt Playground warns before re-running an edited report.

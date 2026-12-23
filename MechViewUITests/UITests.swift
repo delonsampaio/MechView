@@ -479,6 +479,42 @@ final class UITests: XCTestCase {
         XCTAssertFalse(counter.exists, "The viewer should be closed")
     }
 
+    func testEditingRemovingAndRestoringAFinding() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+        XCTAssertTrue(element("report.header").waitForExistence(timeout: 10))
+
+        let edit = app.buttons.matching(identifier: "report.edit").firstMatch
+        scrollUntil(app, edit.exists && edit.isHittable)
+        edit.tap()
+        let summary = element("edit.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "The editor should open")
+        summary.tap()
+        summary.typeText(" Checked by hand.")
+        capture("edit-sheet")
+        app.buttons["edit.save"].tap()
+
+        let edited = element("report.edited")
+        XCTAssertTrue(edited.waitForExistence(timeout: 10), "The card should be marked Edited")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Checked by hand.'")).firstMatch.exists)
+        capture("report-edited")
+
+        scrollUntil(app, edit.exists && edit.isHittable)
+        edit.tap()
+        let remove = element("edit.remove")
+        scrollUntil(app, remove.exists && remove.isHittable)
+        remove.tap()
+
+        let removed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Removed (1)'")).firstMatch
+        scrollUntil(app, removed.exists && removed.isHittable)
+        removed.tap()
+        let restore = app.buttons.matching(identifier: "report.restore").firstMatch
+        scrollUntil(app, restore.exists && restore.isHittable)
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 10), "Restore should bring the finding back")
+    }
+
     private func launch(fixture: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", fixture]

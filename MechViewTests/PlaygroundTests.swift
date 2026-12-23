@@ -800,6 +800,21 @@ extension PlaygroundTests {
         #expect(rig.configStore.runConfig().fps == 2)
     }
 
+    @Test func anEditedReportIsFlaggedBeforeARerun() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        let model = rig.model()
+        await model.load()
+        #expect(!model.hasEdits)
+        let state = try await rig.store.state(for: run.id)
+        try await rig.store.saveEdits(
+            ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f1", removed: true)]),
+            revision: state.revision, run: run.id)
+        await model.load()
+        #expect(model.hasEdits)
+    }
+
     @Test func playgroundErrorsPassThroughTheKeyRedactor() async throws {
         let key = "plain-looking-secret-0123456789"
         let rig = Rig()

@@ -147,6 +147,9 @@ final class PlaygroundViewModel {
 
     // MARK: Last result
 
+    /// The selected run's current report has the mechanic's edits (or an edits file that can't be read).
+    private(set) var hasEdits = false
+
     private(set) var lastRevision: Int?
     private(set) var lastFindings: [Finding]?
     private(set) var lastDroppedCount = 0
@@ -425,10 +428,19 @@ final class PlaygroundViewModel {
         lastDroppedCount = 0
         lastRawResponse = nil
         lastCall = nil
+        hasEdits = false
         func isCurrent(_ run: UUID) -> Bool { generation == lastResultGeneration && selectedRunID == run }
 
         guard let run = selectedRunID,
               let state = try? await store.state(for: run), isCurrent(run) else { return }
+        let edited: Bool
+        do {
+            edited = try await store.edits(revision: state.revision, run: run)?.overrides.isEmpty == false
+        } catch {
+            edited = true
+        }
+        guard isCurrent(run) else { return }
+        hasEdits = edited
         let revision = await latestPass1Revision(of: state)
         guard isCurrent(run) else { return }
         let pass1Data: Data? = if let revision { try? await store.read(.pass1(revision), run: run) } else { nil }
