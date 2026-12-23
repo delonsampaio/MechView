@@ -211,8 +211,15 @@ public actor ReportPipeline {
         try await store.write(try GeminiVideoService.fileEncoder.encode(report), .report(revision), run: run)
 
         let failures = outcomes.filter { $0.errorMessage != nil }
-        let count = report.findings.count
-        let worst = report.findings.first?.finding.severity
+        // A retry must not put the AI's numbers back over the mechanic's. Unreadable edits: leave them.
+        let summary: (count: Int, worst: Severity?)?
+        do {
+            let edits = try await store.edits(revision: revision, run: run) ?? ReportEdits(updatedAt: now())
+            let merged = ReportEdits.merge(report, with: edits)
+            summary = (merged.count, merged.worstSeverity)
+        } catch {
+            summary = nil
+        }
         // Findings whose Pass 2 failed are in the report without an arrow. The run stays
         // retryable at Pass 2 (which only repeats those findings) instead of claiming success.
         let message = failures.first.map { first in
@@ -220,8 +227,10 @@ public actor ReportPipeline {
                 + "(\(first.errorMessage ?? "unknown error")). The report is ready without those arrows; retry to try again."
         }
         try await mutate(run) {
-            $0.findingCount = count
-            $0.worstSeverity = worst
+            if let summary {
+                $0.findingCount = summary.count
+                $0.worstSeverity = summary.worst
+            }
             if let message {
                 $0.stage = .failed
                 $0.failedStage = .pass2Done

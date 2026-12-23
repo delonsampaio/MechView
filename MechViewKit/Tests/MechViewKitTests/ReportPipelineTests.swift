@@ -589,6 +589,27 @@ private func orderedStages(_ states: [RunState]) -> [RunStage] {
         #expect(await f.script.pass2Calls == callsAfterFirstRun + 1)
     }
 
+    @Test func aRetryKeepsTheEditedCountAndColour() async throws {
+        let f = try await Fixture()
+        await f.script.set(failPass2At: [10])
+        let pipeline = f.pipeline()
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+        // The only red finding becomes green and the green one is removed.
+        try await f.store.saveEdits(
+            ReportEdits(updatedAt: t0, overrides: [
+                FindingOverride(findingID: "f1", severity: .green),
+                FindingOverride(findingID: "f3", removed: true),
+            ]), revision: 1, run: f.run)
+
+        await f.script.set(failPass2At: [])
+        await pipeline.start(run: f.run, config: GeminiRunConfig())
+
+        let state = try await f.state()
+        #expect(state.stage == .rendered)
+        #expect(state.findingCount == 2)
+        #expect(state.worstSeverity == .yellow)
+    }
+
     @Test func twoSubscribersBothReceiveUpdates() async throws {
         let f = try await Fixture()
         let pipeline = f.pipeline()
