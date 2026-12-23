@@ -148,6 +148,7 @@ struct VehicleSheet: View {
     @FocusState private var vinFocused: Bool
     /// Half height while there is only a VIN to enter, so the controls sit within thumb reach.
     @State private var detent = PresentationDetent.medium
+    @State private var position = ScrollPosition(edge: .top)
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Starts a vehicle action and puts the keyboard away so the results are not covered.
@@ -160,14 +161,29 @@ struct VehicleSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    // With a car on the report, it and its recalls come first; changing it comes after.
+                    if hasCar {
+                        if vehicle.phase == .checking { checkingRow } else { retryControl }
+                        failureMessage
+                        warningBanner
+                        decodedCard
+                        recallsSection
+                        Divider()
+                        Text("Change vehicle").font(.headline).accessibilityAddTraits(.isHeader)
+                    }
                     scanSection
                     vinSection
-                    warningBanner
+                    if !hasCar { warningBanner }
                     suggestedVINButton
-                    actions
-                    failureMessage
-                    decodedCard
-                    recallsSection
+                    if vehicle.phase != .checking {
+                        lookUpButtons
+                        if !hasCar {
+                            retryControl
+                            failureMessage
+                        }
+                    } else if !hasCar {
+                        checkingRow
+                    }
                     Text("Vehicle details and recalls from NHTSA (nhtsa.gov).")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -175,7 +191,12 @@ struct VehicleSheet: View {
                 }
                 .padding(16)
             }
+            .scrollPosition($position)
             .scrollDismissesKeyboard(.interactively)
+            // A newly looked-up car shows from the top.
+            .onChange(of: vehicle.record?.vehicle?.vin) { _, vin in
+                if vin != nil { position.scrollTo(edge: .top) }
+            }
             // The check-the-characters note lasts until the field is edited or a look-up starts.
             .onChange(of: vehicle.vinText) { _, text in
                 if text != pickedVIN { scan?.verifyNote = nil }
@@ -205,8 +226,10 @@ struct VehicleSheet: View {
 
     /// Vehicle details or VINs to choose from don't fit in half a screen, nor does very large text.
     private var wantsRoom: Bool {
-        vehicle.record?.vehicle != nil || scan?.candidates.isEmpty == false || typeSize.isAccessibilitySize
+        hasCar || vinFocused || scan?.candidates.isEmpty == false || typeSize.isAccessibilitySize
     }
+
+    private var hasCar: Bool { vehicle.record?.vehicle != nil }
 
     // MARK: VIN entry
 
@@ -215,17 +238,31 @@ struct VehicleSheet: View {
         if let scan {
             VINScanSection(
                 scan: scan,
-                onPick: { vin in
-                    pickedVIN = vin
-                    onPick(vin)
+                onPick: fill,
+                onFix: { vin in
+                    fill(vin)
+                    vinFocused = true
                 },
-                onConfirm: { vin in
-                    pickedVIN = vin
-                    onPick(vin)
-                    start { await vehicle.lookUp() }
+                onPhotoRead: {
+                    // Only onto a report with no car: a saved one is never replaced without a tap.
+                    guard vehicle.savedVIN == nil, vehicle.vinText.isEmpty, vehicle.phase != .checking,
+                          let vin = scan.takePhotoVINToLoad() else { return }
+                    scan.reset()
+                    lookUp(vin)
                 },
+                onConfirm: lookUp,
                 lookedUpVIN: vehicle.record?.vehicle == nil ? nil : vehicle.savedVIN)
         }
+    }
+
+    private func fill(_ vin: String) {
+        pickedVIN = vin
+        onPick(vin)
+    }
+
+    private func lookUp(_ vin: String) {
+        fill(vin)
+        start { await vehicle.lookUp() }
     }
 
     private var vinSection: some View {
@@ -292,33 +329,29 @@ struct VehicleSheet: View {
 
     // MARK: Actions
 
+    /// Hidden while the field holds the VIN of the car already shown: there is nothing to look up.
     @ViewBuilder
-    private var actions: some View {
-        if vehicle.phase == .checking {
-            checkingRow
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Button {
-                    start { await vehicle.lookUp() }
-                } label: {
-                    // "Save VIN only" just for something typed that can't be looked up as it stands.
-                    Text(vehicle.vinText.isEmpty || vehicle.vinCheck == .valid ? "Look up vehicle" : "Save VIN only")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!vehicle.canLookUp)
-                .accessibilityIdentifier("vehicle.lookUp")
+    private var lookUpButtons: some View {
+        if vehicle.record?.vehicle?.vin != vehicle.vinText {
+            Button {
+                start { await vehicle.lookUp() }
+            } label: {
+                // "Save VIN only" just for something typed that can't be looked up as it stands.
+                Text(vehicle.vinText.isEmpty || vehicle.vinCheck == .valid ? "Look up vehicle" : "Save VIN only")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!vehicle.canLookUp)
+            .accessibilityIdentifier("vehicle.lookUp")
 
-                if vehicle.showsOverride {
-                    Button {
-                        start { await vehicle.lookUp(overrideCheck: true) }
-                    } label: {
-                        Text("Look up anyway").frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("vehicle.override")
+            if vehicle.showsOverride {
+                Button {
+                    start { await vehicle.lookUp(overrideCheck: true) }
+                } label: {
+                    Text("Look up anyway").frame(maxWidth: .infinity, minHeight: 44)
                 }
-                retryControl
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("vehicle.override")
             }
         }
     }

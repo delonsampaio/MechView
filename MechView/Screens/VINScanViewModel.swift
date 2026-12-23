@@ -208,6 +208,7 @@ final class VINScanViewModel {
 
     /// The VIN the search loaded into the vehicle card by itself, if it did. In memory only.
     private(set) var autoLoadedVIN: String?
+    @ObservationIgnored private var photoVINTaken = false
 
     /// `nil` when there is nothing to say: no search, no result, or a failure. The line says "in video", so only
     /// candidates read from the video count (a photo scan's results are not announced on the card).
@@ -227,9 +228,11 @@ final class VINScanViewModel {
     /// barcode, text with no letter changes, or text where only O, I or Q became a digit and the model-year
     /// character is possible), and no other read that is not a plain check-digit guess
     /// disagrees with it. Two clean VINs, or a clean one beside a swapped read, are left to the mechanic.
-    private var cleanVideoVIN: String? {
+    private var cleanVideoVIN: String? { cleanVIN(fromVideo: true) }
+
+    private func cleanVIN(fromVideo: Bool) -> String? {
         guard phase == .results else { return nil }
-        let reads = candidates.filter { $0.source.isVideo && $0.tier != .checksumMismatchNearVIN }
+        let reads = candidates.filter { $0.source.isVideo == fromVideo && $0.tier != .checksumMismatchNearVIN }
         let clean = Set(reads.filter { $0.isLoadable }.map(\.vin))
         guard clean.count == 1, Set(reads.map(\.vin)) == clean else { return nil }
         return clean.first
@@ -240,6 +243,13 @@ final class VINScanViewModel {
     func takeVINToLoad() -> String? {
         guard autoLoadedVIN == nil, let vin = cleanVideoVIN else { return nil }
         autoLoadedVIN = vin
+        return vin
+    }
+
+    /// The same rule for a photo the mechanic just took or picked. Handed out once per scan.
+    func takePhotoVINToLoad() -> String? {
+        guard !photoVINTaken, let vin = cleanVIN(fromVideo: false) else { return nil }
+        photoVINTaken = true
         return vin
     }
 
@@ -336,6 +346,7 @@ final class VINScanViewModel {
         phase = busy
         candidates = []
         autoLoadedVIN = nil
+        photoVINTaken = false
         // `verifyNote` stays: it belongs to the VIN already in the field and lasts until that text changes or a
         // look-up starts (the sheet clears it then), not until the next scan.
         return true

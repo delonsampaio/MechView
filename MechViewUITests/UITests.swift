@@ -247,6 +247,9 @@ final class UITests: XCTestCase {
             card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "VIN")).firstMatch.exists,
             "The VIN already in the field is not repeated on the card")
 
+        XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "No look-up button for the car just looked up")
+        XCTAssertLessThan(card.frame.minY, field.frame.minY, "The car sits above the entry controls")
+
         let note = "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
             + "Check the VIN at nhtsa.gov/recalls."
         let noteText = app.staticTexts.containing(NSPredicate(format: "label == %@", note)).firstMatch
@@ -283,13 +286,15 @@ final class UITests: XCTestCase {
             "Only the swapped read asks for a check")
         capture("scan-candidates")
 
-        candidates.element(boundBy: 0).buttons.firstMatch.tap()
-        let field = app.textFields["vehicle.vinField"]
-        XCTAssertEqual(spokenFree(field.value), "1HGCM82633A004352", "Tapping a candidate fills the VIN field")
+        XCTAssertEqual(app.buttons.matching(identifier: "vehicle.scanUse").count, 1, "Only the clean read has Use")
+        app.buttons["vehicle.scanUse"].tap()
+        let card = app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "One tap looks a clean VIN up")
+        XCTAssertFalse(candidates.firstMatch.exists, "The list closes after a pick")
+        XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "Nothing left to look up")
+        XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1HGCM82633A004352")
         XCTAssertFalse(
             app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists, "A barcode read needs no check note")
-        XCTAssertFalse(candidates.firstMatch.exists, "The list closes after a pick")
-        XCTAssertTrue(app.buttons["vehicle.lookUp"].isEnabled, "The mechanic can look the VIN up now")
         capture("scan-picked")
     }
 
@@ -385,6 +390,10 @@ final class UITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "The doubtful row offers It matches")
         XCTAssertEqual(app.buttons.matching(identifier: "vehicle.scanConfirm").count, 1, "Clean reads don't")
         capture("scan-confirm")
+        candidates.element(boundBy: 1).coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.15)).tap()
+        sleep(1)
+        XCTAssertTrue(confirm.exists, "A tap beside the buttons confirms nothing")
+        XCTAssertFalse(spokenFree(app.textFields["vehicle.vinField"].value).contains("1M8"), "Nothing filled")
         confirm.tap()
         XCTAssertFalse(candidates.firstMatch.waitForExistence(timeout: 2), "The list closes")
         XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1M8GDM9AXKP042788")
@@ -402,7 +411,24 @@ final class UITests: XCTestCase {
             "The saved VIN says it is already on the report")
         XCTAssertFalse(app.buttons["vehicle.scanConfirm"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["vehicle.scanVerifyBadge"].exists)
+        XCTAssertFalse(app.buttons["vehicle.scanFix"].exists)
+        XCTAssertEqual(candidates.element(boundBy: 1).buttons.count, 0, "The saved row can't be tapped")
+        XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "A saved car has nothing to look up")
         capture("scan-already-saved")
+    }
+
+    func testFixItPutsADoubtfulVINInTheFieldWithoutLookingItUp() {
+        let app = launch(fixture: "vin-scan-ready")
+        openFirstRun(in: app)
+        openVehicleSheet(in: app)
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        let fix = app.buttons["vehicle.scanFix"]
+        XCTAssertTrue(fix.waitForExistence(timeout: 10), "A doubtful read can be corrected")
+        fix.tap()
+        XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1M8GDM9AXKP042788")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Ready to type")
+        XCTAssertTrue(app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch.exists)
     }
 
     func testNoCameraOptionInSimulator() {
