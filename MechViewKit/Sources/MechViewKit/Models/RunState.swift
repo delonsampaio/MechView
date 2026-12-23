@@ -94,6 +94,11 @@ public enum RunFile: Sendable, Equatable {
     case pass2(Int, String)
     case annotated(Int, String)
     case report(Int)
+    /// The mechanic's changes to one revision's report.
+    case edits(Int)
+    /// A redrawn picture for an edited finding. The name encodes colour and box, so a change
+    /// never reuses a stale file.
+    case editedAnnotated(Int, String, Severity, [Int])
     /// The vehicle for the whole inspection (VIN, decode, recalls). One per run, not per revision.
     case vehicle
 
@@ -109,6 +114,10 @@ public enum RunFile: Sendable, Equatable {
         case .pass2(let r, let id): return "r\(r)/pass2/\(Self.safeID(id)).json"
         case .annotated(let r, let id): return "r\(r)/annotated/\(Self.safeID(id)).jpg"
         case .report(let r): return "r\(r)/report.json"
+        case .edits(let r): return "r\(r)/edits.json"
+        case .editedAnnotated(let r, let id, let severity, let box):
+            let suffix = ([severity.rawValue] + box.map(String.init)).joined(separator: "-")
+            return "r\(r)/edits/annotated/\(Self.safeID(id))-\(suffix).jpg"
         case .vehicle: return "vehicle.json"
         }
     }
