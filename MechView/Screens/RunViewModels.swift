@@ -713,7 +713,7 @@ final class ReportViewModel {
     func makeEditor(for id: String) -> EditFindingViewModel? {
         guard let original = report?.findings.first(where: { $0.finding.id == id })?.finding,
               let card = (sections.flatMap(\.cards) + removed).first(where: { $0.id == id }) else { return nil }
-        return EditFindingViewModel(report: self, original: original, card: card)
+        return EditFindingViewModel(report: self, original: original, card: card, saved: edits[findingID: id])
     }
 
     func restore(_ id: String) async {
@@ -729,8 +729,8 @@ final class ReportViewModel {
     }
 
     /// Keeps the removed flag as it is: saving the text of a finding doesn't bring it back.
-    func saveFields(_ fields: FindingOverride) async throws {
-        try await change(fields.findingID) { current in
+    func saveFields(_ fields: FindingOverride, frameJPEG: Data? = nil) async throws {
+        try await change(fields.findingID, newFrame: frameJPEG) { current in
             let removed = current.removed
             current = fields
             current.removed = removed
@@ -742,27 +742,35 @@ final class ReportViewModel {
     }
 
     /// Changes run one after another: two at once would each read the same file, and one would be lost.
-    private func change(_ id: String, _ edit: @escaping @MainActor (inout FindingOverride) -> Void) async throws {
+    private func change(
+        _ id: String, newFrame: Data? = nil, _ edit: @escaping @MainActor (inout FindingOverride) -> Void
+    ) async throws {
         let previous = pendingChange
         let next = Task {
             _ = await previous?.result
-            try await self.apply(id, edit)
+            try await self.apply(id, newFrame: newFrame, edit)
         }
         pendingChange = next
         try await next.value
     }
 
-    /// Redrawn picture first, `edits.json` last, so a failure part way changes nothing on the report.
-    private func apply(_ id: String, _ edit: @MainActor (inout FindingOverride) -> Void) async throws {
+    /// Pictures first, `edits.json` last, so a failure part way changes nothing on the report.
+    private func apply(
+        _ id: String, newFrame: Data?, _ edit: @MainActor (inout FindingOverride) -> Void
+    ) async throws {
         guard let report, revision >= 1 else { throw ReportPipelineError.reportNotFound(runID) }
         var updated = try await store.edits(revision: revision, run: runID) ?? ReportEdits(updatedAt: .now)
         var override = updated[findingID: id] ?? FindingOverride(findingID: id)
         edit(&override)
         updated.set(override)
         updated.updatedAt = .now
-        if let entry = report.findings.first(where: { $0.finding.id == override.findingID }),
-           let severity = override.severity {
-            try await redraw(entry, severity: severity)
+        if let newFrame, let time = override.frameTimestamp {
+            try await store.write(newFrame, .editedFrame(revision, id, Self.milliseconds(time)), run: runID)
+        }
+        let preview = ReportEdits.merge(report, with: updated)
+        if let item = (preview.findings + preview.removed).first(where: { $0.entry.finding.id == id }),
+           override.severity != nil || override.squareBox != nil || override.frameTimestamp != nil {
+            try await redraw(item, saved: override)
         }
         try await store.saveEdits(updated, revision: revision, run: runID)
         let merged = ReportEdits.merge(report, with: updated)
@@ -776,16 +784,22 @@ final class ReportViewModel {
         await reload()
     }
 
-    /// The picture with its arrow in a new colour. `nil` when there is nothing to draw on.
+    private static func milliseconds(_ seconds: Double) -> Int { Int((seconds * 1000).rounded()) }
+
+    /// The finding's picture with its square and colour as edited. `nil` when there is nothing to draw on.
     @discardableResult
-    private func redraw(_ entry: ReportFinding, severity: Severity) async throws -> URL? {
-        let id = entry.finding.id
-        guard let box = entry.box2d, let normalized = NormalizedBox(array: box),
-              let frame = try await store.read(.frame(revision, id), run: runID) else { return nil }
-        let file = RunFile.editedAnnotated(revision, id, severity, box, nil, false)
+    private func redraw(_ item: MergedFinding, saved: FindingOverride) async throws -> URL? {
+        let id = item.entry.finding.id
+        let severity = item.entry.finding.severity
+        let time = saved.frameTimestamp.map(Self.milliseconds)
+        let source: RunFile = time.map { .editedFrame(revision, id, $0) } ?? .frame(revision, id)
+        guard let box = item.entry.box2d, let normalized = NormalizedBox(array: box),
+              let frame = try await store.read(source, run: runID) else { return nil }
+        let file = RunFile.editedAnnotated(revision, id, severity, box, time, item.isExactBox)
         let url = store.url(for: file, run: runID)
         if !FileManager.default.fileExists(atPath: url.path) {
-            let image = try await annotator.annotate(frameJPEG: frame, box: normalized, severity: severity)
+            let image = try await annotator.annotate(
+                frameJPEG: frame, box: normalized, severity: severity, exact: item.isExactBox)
             try await store.write(image, file, run: runID)
         }
         return url
@@ -808,9 +822,15 @@ final class ReportViewModel {
         for item in merged.findings {
             var card = card(for: item.entry, revision: revision)
             card.isEdited = item.isEdited
-            if originals[card.id] != card.severity, card.box != nil, card.rawURL != nil {
-                // Never the old colour: the redrawn picture, or failing that the plain frame.
-                let redrawn = try? await redraw(item.entry, severity: card.severity)
+            card.isExactBox = item.isExactBox
+            let saved = edits[findingID: card.id]
+            if let time = saved?.frameTimestamp {
+                let url = store.url(for: .editedFrame(revision, card.id, Self.milliseconds(time)), run: runID)
+                card.rawURL = FileManager.default.fileExists(atPath: url.path) ? url : nil
+            }
+            if let saved, originals[card.id] != card.severity || saved.squareBox != nil || saved.frameTimestamp != nil {
+                // Never the old picture: the redrawn one, or failing that the plain frame.
+                let redrawn = card.rawURL == nil ? nil : try? await redraw(item, saved: saved)
                 card.annotatedURL = redrawn ?? nil
                 card.imageURL = card.annotatedURL ?? card.rawURL
             }

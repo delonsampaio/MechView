@@ -239,4 +239,96 @@ struct DraftEditorTests {
         await rig.model.load()
         #expect(try await rig.bytes(.editedAnnotated(1, "f1", .yellow, [1, 2, 3, 4], nil, false)) == Data("raw|yellow".utf8))
     }
+
+    // MARK: Square and frame
+
+    private func editor(_ rig: Rig, _ id: String = "f1") throws -> EditFindingViewModel {
+        try #require(rig.model.makeEditor(for: id))
+    }
+
+    private func card(_ rig: Rig, _ id: String = "f1") throws -> ReportCard {
+        try #require(rig.cards.first { $0.id == id })
+    }
+
+    @Test func aNewFrameIsStoredAndUsedForBothPictures() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let report = try await rig.bytes(.report(1))
+        let first = try editor(rig)
+        first.frame = PickedFrame(timestamp: 7.25, jpeg: Data("new".utf8))
+        first.squareBox = [100, 100, 300, 300]
+        #expect(first.isDirty)
+        #expect(await first.save())
+
+        let picked = try card(rig)
+        #expect(picked.rawURL == rig.store.url(for: .editedFrame(1, "f1", 7250), run: rig.run))
+        #expect(picked.imageURL == rig.store.url(
+            for: .editedAnnotated(1, "f1", .red, [100, 100, 300, 300], 7250, true), run: rig.run))
+        #expect(picked.box?.array == [100, 100, 300, 300] && picked.timestamp == 7.25 && picked.isExactBox)
+        #expect(try await rig.bytes(.editedFrame(1, "f1", 7250)) == Data("new".utf8))
+        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .red, [100, 100, 300, 300], 7250, true))
+            == Data("new|red".utf8))
+        #expect(try await rig.bytes(.frame(1, "f1")) == Data("raw".utf8))
+        #expect(try await rig.bytes(.annotated(1, "f1")) == Data("old".utf8))
+        #expect(try await rig.bytes(.report(1)) == report)
+    }
+
+    @Test func savingTextKeepsTheSquareAndFrame() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let first = try editor(rig)
+        first.frame = PickedFrame(timestamp: 7.25, jpeg: Data("new".utf8))
+        first.squareBox = [100, 100, 300, 300]
+        #expect(await first.save())
+
+        let second = try editor(rig)
+        #expect(!second.isDirty)
+        second.summary = "Other words"
+        #expect(await second.save())
+
+        let saved = try card(rig)
+        #expect(saved.box?.array == [100, 100, 300, 300] && saved.timestamp == 7.25)
+        #expect(saved.rawURL == rig.store.url(for: .editedFrame(1, "f1", 7250), run: rig.run))
+    }
+
+    @Test func removingTheSquareShowsThePlainFrame() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let first = try editor(rig)
+        first.squareBox = []
+        #expect(await first.save())
+
+        let plain = try card(rig)
+        #expect(plain.box == nil && !plain.hasArrow && plain.annotatedURL == nil)
+        #expect(plain.imageURL == rig.store.url(for: .frame(1, "f1"), run: rig.run))
+    }
+
+    @Test func aFailedFrameWriteLeavesTheReportUnchanged() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        // A file where the edits folder belongs, so the frame can't be written.
+        let blocker = rig.store.url(for: .frame(1, "f1"), run: rig.run)
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("edits")
+        try Data([1]).write(to: blocker)
+        let first = try editor(rig)
+        first.frame = PickedFrame(timestamp: 7.25, jpeg: Data("new".utf8))
+
+        #expect(await first.save() == false)
+        #expect(try await rig.bytes(.edits(1)) == nil)
+        #expect(try card(rig).timestamp == 5)
+    }
+
+    @Test func resetBringsBackTheAIPicture() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let first = try editor(rig)
+        first.frame = PickedFrame(timestamp: 7.25, jpeg: Data("new".utf8))
+        first.squareBox = []
+        #expect(await first.save())
+        #expect(await try editor(rig).resetToOriginal())
+
+        let back = try card(rig)
+        #expect(back.box?.array == [1, 2, 3, 4] && back.timestamp == 5 && !back.isExactBox)
+        #expect(back.imageURL == rig.store.url(for: .annotated(1, "f1"), run: rig.run))
+    }
 }

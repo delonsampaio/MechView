@@ -2,6 +2,12 @@ import Foundation
 import MechViewKit
 import Observation
 
+/// A moment of the video the mechanic picked, not yet saved.
+struct PickedFrame: Equatable, Sendable {
+    let timestamp: Double
+    let jpeg: Data
+}
+
 /// The fields of one finding while the mechanic edits them. Nothing is written until Save.
 @MainActor @Observable
 final class EditFindingViewModel: Identifiable {
@@ -16,6 +22,10 @@ final class EditFindingViewModel: Identifiable {
     let imageURL: URL?
     /// What the mechanic said, to check the text against.
     let transcript: String
+    /// `nil` leaves the AI's square, `[]` removes it, four values set it.
+    var squareBox: [Int]?
+    /// A newly picked frame; `nil` keeps whatever is saved.
+    var frame: PickedFrame?
     private(set) var errorMessage: String?
     private(set) var isSaving = false
 
@@ -23,7 +33,10 @@ final class EditFindingViewModel: Identifiable {
     @ObservationIgnored private let original: Finding
     @ObservationIgnored private let start: FindingOverride
 
-    init(report: ReportViewModel, original: Finding, card: ReportCard) {
+    /// The saved override's frame time, kept unless a new frame is picked.
+    @ObservationIgnored private let savedTimestamp: Double?
+
+    init(report: ReportViewModel, original: Finding, card: ReportCard, saved: FindingOverride?) {
         self.report = report
         self.original = original
         id = card.id
@@ -34,15 +47,23 @@ final class EditFindingViewModel: Identifiable {
         isEdited = card.isEdited
         imageURL = card.imageURL
         transcript = card.transcript
-        start = FindingOverride.make(
+        squareBox = saved?.squareBox
+        savedTimestamp = saved?.frameTimestamp
+        var start = FindingOverride.make(
             original: original, component: card.component, severity: card.severity,
             customerSummary: card.customerSummary, measuredValue: card.measuredValue ?? "")
+        start.squareBox = saved?.squareBox
+        start.frameTimestamp = saved?.frameTimestamp
+        self.start = start
     }
 
     private var draft: FindingOverride {
-        FindingOverride.make(
+        var draft = FindingOverride.make(
             original: original, component: component, severity: severity,
             customerSummary: summary, measuredValue: measuredValue)
+        draft.squareBox = squareBox
+        draft.frameTimestamp = frame?.timestamp ?? savedTimestamp
+        return draft
     }
 
     var isDirty: Bool { draft != start }
@@ -54,7 +75,7 @@ final class EditFindingViewModel: Identifiable {
 
     func save() async -> Bool {
         guard canSave else { return false }
-        return await write { try await self.report.saveFields(self.draft) }
+        return await write { try await self.report.saveFields(self.draft, frameJPEG: self.frame?.jpeg) }
     }
 
     func remove() async -> Bool {
