@@ -490,6 +490,8 @@ final class UITests: XCTestCase {
         edit.tap()
         let summary = element("edit.summary")
         XCTAssertTrue(summary.waitForExistence(timeout: 10), "The editor should open")
+        // Lift the box clear of the pinned Save button before tapping it.
+        scrollUntil(app, summary.frame.maxY < app.buttons["edit.save"].frame.minY)
         summary.tap()
         summary.typeText(" Checked by hand.")
         capture("edit-sheet")
