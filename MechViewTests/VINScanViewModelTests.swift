@@ -950,6 +950,21 @@ struct AutomaticVINSearchTests {
         #expect(cleanPlusSwap.cardLine == .found)
     }
 
+    @Test func dismissingTheCandidatesKeepsTheLoadedFromVideoLine() async throws {
+        let folder = ScratchFolder()
+        defer { folder.cleanUp() }
+        let loaded = try await searched([candidate(honda, .barcodeValid)], in: folder)
+        #expect(loaded.takeVINToLoad() == honda)
+        loaded.dismissCandidates()
+        #expect(loaded.candidates.isEmpty)
+        #expect(loaded.cardLine == .loadedFromVideo)
+        #expect(loaded.takeVINToLoad() == nil, "Not loaded twice")
+
+        let typed = try await searched([candidate(honda, .barcodeValid)], in: folder)
+        typed.dismissCandidates()
+        #expect(typed.cardLine == nil)
+    }
+
     @Test func oneCleanPhotoReadIsHandedOutOnce() async throws {
         let model = makeModel(reader: ScanReader(items: textItems("VIN \(honda)")))
         await model.scan(data: photoData())

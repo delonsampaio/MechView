@@ -216,9 +216,10 @@ final class VINScanViewModel {
         switch phase {
         case .searchingVideo: return .searching
         case .results:
+            // Still said after the list is dismissed.
+            if autoLoadedVIN != nil { return .loadedFromVideo }
             let video = candidates.filter { $0.source.isVideo }
             guard !video.isEmpty else { return nil }
-            if autoLoadedVIN != nil { return .loadedFromVideo }
             return video.contains(where: { $0.isLoadable }) ? .found : .needsChecking
         case .idle, .reading, .noResult, .failed: return nil
         }
@@ -308,6 +309,12 @@ final class VINScanViewModel {
         work = nil
         generation += 1
         if isBusy { phase = .idle }
+    }
+
+    /// The report has its car, so there is nothing left to choose from. What was loaded is remembered.
+    func dismissCandidates() {
+        candidates = []
+        verifyNote = nil
     }
 
     /// Back to the start: no scan, no candidates, no note.

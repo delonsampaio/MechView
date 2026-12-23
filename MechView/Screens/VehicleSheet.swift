@@ -222,6 +222,7 @@ struct VehicleSheet: View {
                             vinFocused = false
                             changing = false
                             vehicle.discardVINEdit()
+                            scan?.dismissCandidates()
                         }
                         .accessibilityIdentifier("vehicle.changeCancel")
                     }

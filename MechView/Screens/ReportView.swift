@@ -129,7 +129,14 @@ struct ReportView: View {
             EditFindingView(model: model, onClose: { editor = nil })
         }
         // A scan stops when the sheet closes. Not `.onDisappear`: that also fires while the camera is on screen.
-        .sheet(isPresented: $showsVehicleSheet, onDismiss: { scanSource?.scan?.cancel() }) {
+        // Once a car is looked up, typed or read by itself, the list of possible VINs has done its job.
+        .onChange(of: vehicle?.record?.vehicle?.vin) { _, vin in
+            if vin != nil { scanSource?.scan?.dismissCandidates() }
+        }
+        .sheet(isPresented: $showsVehicleSheet, onDismiss: {
+            scanSource?.scan?.cancel()
+            if vehicle?.record?.vehicle != nil { scanSource?.scan?.dismissCandidates() }
+        }) {
             if let vehicle {
                 VehicleSheet(
                     vehicle: vehicle, scan: scanSource?.scan,

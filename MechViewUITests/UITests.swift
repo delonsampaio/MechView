@@ -379,6 +379,17 @@ final class UITests: XCTestCase {
         let vehicle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "BMW")).firstMatch
         XCTAssertTrue(vehicle.waitForExistence(timeout: 10), "The vehicle was looked up without a tap")
         capture("finished-run-loaded")
+
+        // The VIN is on the report now, so there are no "possible VINs" left to choose from.
+        app.buttons["report.addVehicle"].tap()
+        let edit = app.buttons["vehicle.change"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        XCTAssertTrue(app.textFields["vehicle.vinField"].waitForExistence(timeout: 5))
+        XCTAssertFalse(
+            app.descendants(matching: .any)["vehicle.scanCandidate"].exists, "The automatic list is gone")
+        app.buttons["vehicle.done"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "The card still says where the VIN came from")
     }
 
     func testAFinishedRunWithAVINThatNeedsCheckingSaysSo() {
