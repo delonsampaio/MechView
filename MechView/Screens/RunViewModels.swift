@@ -589,13 +589,15 @@ struct ReportCard: Identifiable, Equatable {
     let transcript: String
     let hasArrow: Bool
     /// The annotated image, else the raw frame, else nothing (missing files are tolerated).
-    let imageURL: URL?
+    var imageURL: URL?
     /// The two stored pictures, each `nil` when its file is missing. The photo viewer switches between them.
     var rawURL: URL? = nil
     var annotatedURL: URL? = nil
     /// Where the arrow points and which moment of the video the photo is, for the viewer's full-size re-read.
     var box: NormalizedBox? = nil
     var timestamp: Double? = nil
+    /// The mechanic changed this finding.
+    var isEdited = false
 
     /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
     var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }
@@ -641,16 +643,24 @@ final class ReportViewModel {
     }
 
     /// A loaded report with no findings. Never true while loading or after an error.
-    var isEmpty: Bool { phase == .loaded && sections.isEmpty }
+    var isEmpty: Bool { phase == .loaded && sections.isEmpty && removed.isEmpty }
+    /// Findings the mechanic took off the report.
+    private(set) var removed: [ReportCard] = []
+    /// The revision on screen; edits belong to it.
+    @ObservationIgnored private(set) var revision = 0
+    @ObservationIgnored private var report: InspectionReport?
+    @ObservationIgnored private var edits = ReportEdits(updatedAt: .distantPast)
 
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
     @ObservationIgnored private let redactor: TextRedactor
+    @ObservationIgnored private let annotator: any Annotating
 
     init(
         runID: UUID, store: any InspectionStore, pipeline: any PipelineControlling,
-        redactor: TextRedactor = TextRedactor()
+        redactor: TextRedactor = TextRedactor(), annotator: any Annotating = AnnotatedImageRenderer()
     ) {
+        self.annotator = annotator
         self.runID = runID
         self.store = store
         self.pipeline = pipeline
@@ -659,19 +669,99 @@ final class ReportViewModel {
 
     func load() async {
         phase = .loading
+        await reload()
+    }
+
+    /// Reads the report and the edits again without going back to the spinner.
+    func reload() async {
         do {
             let report = try await pipeline.report(for: runID)
-            let state = try? await store.state(for: runID)
-            inspectionDate = state?.createdAt ?? report.createdAt
-            var revision = state?.revision ?? 0
-            if let state, let found = await store.latestReportRevision(for: state) { revision = found }
-            build(from: report, revision: revision)
+            // Both must succeed: without them edits could be skipped and the AI's text shown as final.
+            let state = try await store.state(for: runID)
+            let revision = await store.latestReportRevision(for: state) ?? state.revision
+            let edits = revision >= 1 ? try await store.edits(revision: revision, run: runID) : nil
+            self.report = report
+            self.revision = revision
+            self.edits = edits ?? ReportEdits(updatedAt: .distantPast)
+            inspectionDate = state.createdAt
+            await build(from: report)
             droppedCount = await Self.droppedCount(in: store, run: runID, revision: revision)
             phase = .loaded
         } catch {
+            sections = []
+            removed = []
             // The cause (a missing file, a decode error) is no use to a mechanic; the next step is.
             phase = .failed(redactor("Couldn't open this report. Go back and try again."))
         }
+    }
+
+    // MARK: Editing
+
+    /// `nil` when the finding is not on screen.
+    func makeEditor(for id: String) -> EditFindingViewModel? {
+        guard let original = report?.findings.first(where: { $0.finding.id == id })?.finding,
+              let card = (sections.flatMap(\.cards) + removed).first(where: { $0.id == id }) else { return nil }
+        return EditFindingViewModel(report: self, original: original, card: card)
+    }
+
+    func restore(_ id: String) async {
+        guard var override = edits[findingID: id] else { return }
+        override.removed = nil
+        try? await apply(override)
+    }
+
+    func markRemoved(_ id: String) async throws {
+        var override = edits[findingID: id] ?? FindingOverride(findingID: id)
+        override.removed = true
+        try await apply(override)
+    }
+
+    /// Keeps the removed flag as it is: saving the text of a finding doesn't bring it back.
+    func saveFields(_ fields: FindingOverride) async throws {
+        var fields = fields
+        fields.removed = edits[findingID: fields.findingID]?.removed
+        try await apply(fields)
+    }
+
+    func clearEdits(_ id: String) async throws {
+        try await apply(FindingOverride(findingID: id))
+    }
+
+    /// Redrawn picture first, `edits.json` last, so a failure part way changes nothing on the report.
+    private func apply(_ override: FindingOverride) async throws {
+        guard let report, revision >= 1 else { throw ReportPipelineError.reportNotFound(runID) }
+        var updated = try await store.edits(revision: revision, run: runID) ?? ReportEdits(updatedAt: .now)
+        updated.set(override)
+        updated.updatedAt = .now
+        if let entry = report.findings.first(where: { $0.finding.id == override.findingID }),
+           let severity = override.severity {
+            try await redraw(entry, severity: severity)
+        }
+        try await store.saveEdits(updated, revision: revision, run: runID)
+        let merged = ReportEdits.merge(report, with: updated)
+        let revision = self.revision
+        // The Home list's numbers. Only for the current revision; a failure here loses no edit.
+        _ = try? await store.update(runID) { state in
+            guard state.revision == revision else { return }
+            state.findingCount = merged.count
+            state.worstSeverity = merged.worstSeverity
+        }
+        await reload()
+    }
+
+    /// The picture with its arrow in a new colour. `nil` when there is nothing to draw on.
+    @discardableResult
+    private func redraw(_ entry: ReportFinding, severity: Severity) async throws -> URL? {
+        let id = entry.finding.id
+        guard let box = entry.box2d, let normalized = NormalizedBox(array: box),
+              let frame = try await store.read(.frame(revision, id), run: runID) else { return nil }
+        let file = RunFile.editedAnnotated(revision, id, severity, box)
+        let url = store.url(for: file, run: runID)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let image = try await annotator.annotate(frameJPEG: frame, box: normalized, severity: severity)
+            try await store.write(image, file, run: runID)
+        }
+        return url
     }
 
     /// The `dropped` entries of this revision's `pass1.json`, counted without re-decoding the
@@ -684,9 +774,23 @@ final class ReportViewModel {
         return file.dropped?.count ?? 0
     }
 
-    private func build(from report: InspectionReport, revision: Int) {
-        let cards = report.findings.map { card(for: $0, revision: revision) }
-        // Fixed Red, Yellow, Green order; cards keep the report's own order inside each section.
+    private func build(from report: InspectionReport) async {
+        let merged = ReportEdits.merge(report, with: edits)
+        let originals = Dictionary(report.findings.map { ($0.finding.id, $0.finding.severity) }, uniquingKeysWith: { a, _ in a })
+        var cards: [ReportCard] = []
+        for item in merged.findings {
+            var card = card(for: item.entry, revision: revision)
+            card.isEdited = item.isEdited
+            if originals[card.id] != card.severity, card.box != nil, card.rawURL != nil {
+                // Never the old colour: the redrawn picture, or failing that the plain frame.
+                let redrawn = try? await redraw(item.entry, severity: card.severity)
+                card.annotatedURL = redrawn ?? nil
+                card.imageURL = card.annotatedURL ?? card.rawURL
+            }
+            cards.append(card)
+        }
+        removed = merged.removed.map { card(for: $0.entry, revision: revision) }
+        // Fixed Red, Yellow, Green order; cards keep the merged order inside each section.
         sections = Severity.allCases.compactMap { severity in
             let matching = cards.filter { $0.severity == severity }
             return matching.isEmpty ? nil : ReportSection(severity: severity, cards: matching)

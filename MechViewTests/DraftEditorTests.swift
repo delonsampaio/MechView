@@ -1,0 +1,183 @@
+import Foundation
+import MechViewKit
+import Testing
+import UIKit
+@testable import MechView
+
+private final class MarkingAnnotator: Annotating, @unchecked Sendable {
+    func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity) async throws -> Data {
+        frameJPEG + Data("|\(severity.rawValue)".utf8)
+    }
+}
+
+private actor ReportOnlyPipeline: PipelineControlling {
+    let report: InspectionReport
+    init(_ report: InspectionReport) { self.report = report }
+    func start(run: UUID, config: GeminiRunConfig) async {}
+    func rerunPass1(run: UUID, config: GeminiRunConfig) async {}
+    func updates() async -> AsyncStream<RunState> { AsyncStream { $0.finish() } }
+    func report(for run: UUID) async throws -> InspectionReport { report }
+}
+
+/// A rendered run with a red finding that has a box and a yellow one without.
+@MainActor
+private struct Rig {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("edit-tests-\(UUID().uuidString)")
+    let store: FileInspectionStore
+    let run: UUID
+    let model: ReportViewModel
+
+    init() async throws {
+        store = FileInspectionStore(root: folder.appendingPathComponent("Inspections"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("a.mov")
+        try Data([1]).write(to: source)
+        run = try await store.createRun(copying: source, durationSeconds: 60).id
+        _ = try await store.update(run) {
+            $0.stage = .rendered
+            $0.revision = 1
+            $0.findingCount = 2
+            $0.worstSeverity = .red
+        }
+        func finding(_ id: String, _ severity: Severity) -> Finding {
+            Finding(
+                id: id, component: "Part \(id)", severity: severity, category: .safety, timestampSeconds: 5,
+                measuredValue: "3 mm", techTranscript: "t", customerSummary: "Summary \(id)", visualTargetHint: "h")
+        }
+        let report = InspectionReport(
+            runID: run, createdAt: .now, modelID: "m",
+            findings: [
+                ReportFinding(finding: finding("f1", .red), hasArrow: true, box2d: [1, 2, 3, 4], usedTimestamp: 5),
+                ReportFinding(finding: finding("f2", .yellow), hasArrow: false),
+            ])
+        try await store.write(try JSONEncoder().encode(report), .report(1), run: run)
+        try await store.write(Data("pass1".utf8), .pass1(1), run: run)
+        for id in ["f1", "f2"] {
+            try await store.write(Data("raw".utf8), .frame(1, id), run: run)
+            try await store.write(Data("old".utf8), .annotated(1, id), run: run)
+        }
+        model = ReportViewModel(
+            runID: run, store: store, pipeline: ReportOnlyPipeline(report), annotator: MarkingAnnotator())
+        await model.load()
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: folder) }
+    var cards: [ReportCard] { model.sections.flatMap(\.cards) }
+    func bytes(_ file: RunFile) async throws -> Data? { try await store.read(file, run: run) }
+}
+
+@MainActor
+struct DraftEditorTests {
+    @Test func savingShowsTheEditsResortsAndLeavesTheAIFilesAlone() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let report = try await rig.bytes(.report(1))
+        let editor = try #require(rig.model.makeEditor(for: "f1"))
+        #expect(!editor.isDirty && editor.canSave)
+        editor.severity = .green
+        editor.summary = "New words"
+        editor.measuredValue = ""
+        #expect(editor.isDirty)
+
+        #expect(await editor.save())
+
+        #expect(rig.cards.map(\.id) == ["f2", "f1"])
+        let card = try #require(rig.cards.last)
+        #expect(card.severity == .green && card.customerSummary == "New words" && card.measuredValue == nil)
+        #expect(card.isEdited && !rig.cards[0].isEdited)
+        #expect(card.annotatedURL == rig.store.url(for: .editedAnnotated(1, "f1", .green, [1, 2, 3, 4]), run: rig.run))
+        #expect(card.imageURL == card.annotatedURL)
+        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .green, [1, 2, 3, 4])) == Data("raw|green".utf8))
+        #expect(try await rig.bytes(.report(1)) == report)
+        #expect(try await rig.bytes(.pass1(1)) == Data("pass1".utf8))
+        #expect(try await rig.bytes(.annotated(1, "f1")) == Data("old".utf8))
+        #expect(try await rig.store.state(for: rig.run).worstSeverity == .yellow)
+    }
+
+    @Test func blankNameOrSummaryCannotBeSaved() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let editor = try #require(rig.model.makeEditor(for: "f1"))
+        editor.component = "  "
+        #expect(!editor.canSave)
+        editor.component = "Pads"
+        editor.summary = ""
+        #expect(!editor.canSave)
+        #expect(await editor.save() == false)
+    }
+
+    @Test func removeRestoreAndResetKeepWhatTheyShould() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let editor = try #require(rig.model.makeEditor(for: "f1"))
+        editor.summary = "Mine"
+        _ = await editor.save()
+
+        let removal = try #require(rig.model.makeEditor(for: "f1"))
+        #expect(await removal.remove())
+        #expect(rig.cards.map(\.id) == ["f2"])
+        #expect(rig.model.removed.map(\.id) == ["f1"])
+        #expect(rig.model.counts.map(\.count) == [0, 1, 0])
+        #expect(try await rig.store.state(for: rig.run).findingCount == 1)
+
+        await rig.model.restore("f1")
+        #expect(rig.model.removed.isEmpty)
+        #expect(rig.cards.first?.customerSummary == "Mine")
+
+        let again = try #require(rig.model.makeEditor(for: "f1"))
+        #expect(again.isEdited)
+        #expect(await again.resetToOriginal())
+        #expect(rig.cards.first?.customerSummary == "Summary f1")
+        #expect(rig.cards.first?.isEdited == false)
+    }
+
+    @Test func removingEverythingIsNotAnEmptyReport() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        for id in ["f1", "f2"] { _ = await rig.model.makeEditor(for: id)?.remove() }
+        #expect(rig.model.sections.isEmpty)
+        #expect(!rig.model.isEmpty)
+    }
+
+    @Test func aFailedSaveKeepsTheOldVersionAndSaysSo() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let editor = try #require(rig.model.makeEditor(for: "f2"))
+        let folder = rig.store.url(for: .report(1), run: rig.run).deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        editor.summary = "Lost?"
+
+        #expect(await editor.save() == false)
+
+        #expect(editor.errorMessage != nil)
+        #expect(rig.cards.first { $0.id == "f2" }?.customerSummary == "Summary f2")
+    }
+
+    @Test func unreadableEditsOrStateNeverShowTheAIText() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await rig.store.write(Data("{".utf8), .edits(1), run: rig.run)
+        await rig.model.load()
+        #expect({ if case .failed = rig.model.phase { true } else { false } }())
+        #expect(rig.model.sections.isEmpty)
+        #expect(try await rig.bytes(.edits(1)) == Data("{".utf8))
+
+        try FileManager.default.removeItem(at: rig.store.url(for: .edits(1), run: rig.run))
+        try FileManager.default.removeItem(
+            at: rig.store.url(for: .report(1), run: rig.run).deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("state.json"))
+        await rig.model.load()
+        #expect({ if case .failed = rig.model.phase { true } else { false } }())
+    }
+
+    @Test func aMissingRecolouredPictureIsDrawnAgainOnLoad() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await rig.store.saveEdits(
+            ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f1", severity: .yellow)]),
+            revision: 1, run: rig.run)
+        await rig.model.load()
+        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .yellow, [1, 2, 3, 4])) == Data("raw|yellow".utf8))
+    }
+}
