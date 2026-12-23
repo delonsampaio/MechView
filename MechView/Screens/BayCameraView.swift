@@ -84,6 +84,9 @@ struct BayCameraView: View {
             }
         }
         .padding(16)
+        // Without this the accent colour tints the labels, and Done vanishes into its blue button.
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
     }
 
     private var topBar: some View {
