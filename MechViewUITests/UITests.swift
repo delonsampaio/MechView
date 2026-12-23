@@ -290,6 +290,14 @@ final class UITests: XCTestCase {
         XCTAssertTrue(parkOutside.exists, "Park outside shows in the collapsed row, not only in the disclosure")
         scrollUntil(app, rows.element(boundBy: 1).frame.maxY < app.frame.maxY - 40)
         capture("vehicle-recalls")
+
+        // The Home list now says which car the report is for.
+        app.buttons["vehicle.done"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let named = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "home.runRow", "2011 BMW X3")).firstMatch
+        XCTAssertTrue(named.waitForExistence(timeout: 10), "The list row names the car")
+        capture("home-vehicle")
     }
 
     // MARK: VIN scan

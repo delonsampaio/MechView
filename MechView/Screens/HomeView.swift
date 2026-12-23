@@ -223,8 +223,15 @@ private struct RunRowView: View {
 
     private var texts: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.state.createdAt.formatted(date: .abbreviated, time: .shortened))
+            let date = row.state.createdAt.formatted(date: .abbreviated, time: .shortened)
+            // With a car, its name leads and the date drops under it.
+            Text(row.vehicleName ?? date)
                 .font(.headline)
+            if row.vehicleName != nil {
+                Text(date)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

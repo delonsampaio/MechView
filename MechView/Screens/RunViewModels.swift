@@ -74,6 +74,14 @@ struct HomeRow: Identifiable, Equatable {
     /// The CURRENT revision has a report file (only looked up for failed runs: it tells a partial
     /// run, whose Pass 2 failed after the report was written, from one that failed earlier).
     let hasReport: Bool
+    /// The car the report is for, when one was added.
+    var vehicleName: String?
+
+    /// "2011 BMW X3", or the end of the VIN when NHTSA never confirmed a car.
+    static func vehicleName(from record: VehicleRecord) -> String {
+        if let info = record.vehicle, info.trusted, let title = VehicleStyle.title(for: info) { return title }
+        return "VIN \u{2026}\(record.enteredVIN.suffix(6))"
+    }
 
     var id: UUID { state.id }
     var findingCount: Int? { state.findingCount }
@@ -170,7 +178,12 @@ final class HomeViewModel {
             var loaded: [HomeRow] = []
             for state in states {
                 let hasReport = state.stage == .failed ? await store.hasCurrentReport(for: state) : false
-                loaded.append(HomeRow(state: state, hasReport: hasReport))
+                var name: String?
+                if let data = try? await store.read(.vehicle, run: state.id),
+                   let record = try? JSONDecoder().decode(VehicleRecord.self, from: data) {
+                    name = HomeRow.vehicleName(from: record)
+                }
+                loaded.append(HomeRow(state: state, hasReport: hasReport, vehicleName: name))
             }
             guard generation == refreshGeneration else { return }
             rows = loaded
