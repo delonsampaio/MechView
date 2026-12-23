@@ -247,19 +247,30 @@ final class UITests: XCTestCase {
         XCTAssertFalse(field.exists, "The entry controls are put away once the car is looked up")
         XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "No look-up button for the car just looked up")
 
-        // Change opens them under the card, above the recalls; Cancel puts them away again.
-        let change = app.buttons["vehicle.change"]
-        XCTAssertTrue(change.exists && change.isHittable, "Change is on the card, without scrolling")
-        change.tap()
+        // Edit swaps the car card and recalls for the entry controls; Cancel brings them back.
+        let edit = app.buttons["vehicle.change"]
+        XCTAssertTrue(edit.exists && edit.isHittable, "Edit is on the card, without scrolling")
+        XCTAssertEqual(edit.label, "Edit vehicle")
+        XCTAssertGreaterThan(edit.frame.width, card.frame.width * 0.8, "A full-width button")
+        capture("vehicle-card")
+        edit.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        XCTAssertLessThan(card.frame.minY, field.frame.minY, "The car stays above the entry controls")
         let recalls = app.descendants(matching: .any).matching(identifier: "vehicle.recallsHeader").firstMatch
-        if recalls.exists { XCTAssertLessThan(field.frame.minY, recalls.frame.minY, "Entry sits above the recalls") }
+        XCTAssertFalse(recalls.exists, "No recalls while editing")
+        XCTAssertFalse(card.exists, "The full card is put away")
+        XCTAssertTrue(app.staticTexts["vehicle.current"].exists, "One line says which car is being edited")
         XCTAssertFalse(app.buttons["vehicle.lookUp"].exists, "Nothing to look up until the VIN changes")
+
+        // Both buttons stay in view above the keyboard.
         field.tap()
         field.typeText(XCUIKeyboardKey.delete.rawValue)
-        XCTAssertTrue(app.buttons["vehicle.lookUp"].waitForExistence(timeout: 5))
-        app.navigationBars.firstMatch.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        for id in ["vehicle.lookUp", "vehicle.override"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isHittable, "\(id) can be tapped")
+            XCTAssertLessThanOrEqual(button.frame.maxY, keyboard.frame.minY, "\(id) is above the keyboard")
+        }
         capture("vehicle-change")
         app.buttons["vehicle.changeCancel"].tap()
         XCTAssertFalse(field.waitForExistence(timeout: 2), "Cancel closes the entry controls")
@@ -268,9 +279,6 @@ final class UITests: XCTestCase {
         let note = "Recalls NHTSA lists for this model year (not confirmed for this specific vehicle). "
             + "Check the VIN at nhtsa.gov/recalls."
         let noteText = app.staticTexts.containing(NSPredicate(format: "label == %@", note)).firstMatch
-        // The keyboard covers the result, so close it before the screenshots.
-        if app.keyboards.count > 0 { app.navigationBars.firstMatch.tap() }
-        capture("vehicle-card")
         scrollUntil(app, noteText.exists && noteText.isHittable)
         XCTAssertTrue(noteText.waitForExistence(timeout: 5), "The recalls note should be shown verbatim")
 

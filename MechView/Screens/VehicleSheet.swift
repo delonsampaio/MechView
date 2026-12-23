@@ -163,19 +163,15 @@ struct VehicleSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    // A car on the report shows with its recalls; Change opens the entry controls between them.
-                    if hasCar {
+                    // A car on the report shows with its recalls; Edit swaps them for the entry controls.
+                    if hasCar, !changing {
                         if vehicle.phase == .checking { checkingRow } else { retryControl }
                         failureMessage
-                        if !changing { warningBanner }
+                        warningBanner
                         decodedCard
-                        if changing {
-                            changeHeader
-                            entryControls
-                            Divider()
-                        }
                         recallsSection
                     } else {
+                        currentCarLine
                         entryControls
                     }
                     Text("Vehicle details and recalls from NHTSA (nhtsa.gov).")
@@ -186,6 +182,15 @@ struct VehicleSheet: View {
                 .padding(16)
             }
             .scrollPosition($position)
+            // Pinned, so the buttons stay in view above the keyboard.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if entryOpen, !typeSize.isAccessibilitySize, vehicle.phase != .checking, vinDiffers {
+                    VStack(spacing: 8) { lookUpButtons }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Color(.systemBackground))
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             // A newly looked-up car shows from the top, with the entry controls put away.
             .onChange(of: vehicle.record?.vehicle?.vin) { _, vin in
@@ -202,7 +207,7 @@ struct VehicleSheet: View {
             .onChange(of: vehicle.phase) { _, phase in
                 if phase == .checking { scan?.verifyNote = nil }
             }
-            .navigationTitle("Vehicle")
+            .navigationTitle(entryOpen && hasCar ? "Edit vehicle" : "Vehicle")
             .navigationBarTitleDisplayMode(.inline)
             // A solid bar: the bright Look up button scrolls under it otherwise and bleeds through the blur.
             .toolbarBackground(.background, for: .navigationBar)
@@ -211,6 +216,16 @@ struct VehicleSheet: View {
                 if wants { detent = .large }
             }
             .toolbar {
+                if hasCar, changing {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            vinFocused = false
+                            changing = false
+                            vehicle.discardVINEdit()
+                        }
+                        .accessibilityIdentifier("vehicle.changeCancel")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDone)
                         .accessibilityIdentifier("vehicle.done")
@@ -231,18 +246,20 @@ struct VehicleSheet: View {
 
     // MARK: VIN entry
 
-    private var changeHeader: some View {
-        HStack {
-            Text("Change vehicle").font(.headline).accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button {
-                vinFocused = false
-                changing = false
-                vehicle.discardVINEdit()
-            } label: {
-                Text("Cancel").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("vehicle.changeCancel")
+    private var entryOpen: Bool { !hasCar || changing }
+
+    /// The field holds something other than the car already shown, so there is something to look up.
+    private var vinDiffers: Bool { vehicle.record?.vehicle?.vin != vehicle.vinText }
+
+    /// Which car is being edited, in one line.
+    @ViewBuilder
+    private var currentCarLine: some View {
+        if changing, let info = vehicle.record?.vehicle {
+            Text("Now: \(VehicleStyle.title(for: info) ?? info.vin)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("vehicle.current")
         }
     }
 
@@ -251,10 +268,11 @@ struct VehicleSheet: View {
     private var entryControls: some View {
         scanSection
         vinSection
-        warningForEntry
+        warningBanner
         suggestedVINButton
         if vehicle.phase != .checking {
-            lookUpButtons
+            // At very large text the pinned bar would cover the sheet, so the buttons scroll instead.
+            if typeSize.isAccessibilitySize, vinDiffers { lookUpButtons }
             if !hasCar {
                 retryControl
                 failureMessage
@@ -262,12 +280,6 @@ struct VehicleSheet: View {
         } else if !hasCar {
             checkingRow
         }
-    }
-
-    /// The warning sits by the field; with a closed car it sits above the card instead.
-    @ViewBuilder
-    private var warningForEntry: some View {
-        if !hasCar || changing { warningBanner }
     }
 
     @ViewBuilder
@@ -366,10 +378,8 @@ struct VehicleSheet: View {
 
     // MARK: Actions
 
-    /// Hidden while the field holds the VIN of the car already shown: there is nothing to look up.
     @ViewBuilder
     private var lookUpButtons: some View {
-        if vehicle.record?.vehicle?.vin != vehicle.vinText {
             Button {
                 start { await vehicle.lookUp() }
             } label: {
@@ -390,7 +400,6 @@ struct VehicleSheet: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("vehicle.override")
             }
-        }
     }
 
     /// Side by side normally; stacked at accessibility sizes so nothing truncates.
@@ -450,35 +459,17 @@ struct VehicleSheet: View {
 
     // MARK: Decode
 
-    /// "2011 BMW X3" over trim, engine and VIN, with Change.
+    /// "2011 BMW X3" over trim, engine and VIN, with Edit.
     @ViewBuilder
     private var decodedCard: some View {
         if let info = vehicle.record?.vehicle {
             VStack(alignment: .leading, spacing: 6) {
-                // Side by side normally; stacked at accessibility sizes so neither truncates.
-                let header = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                    : AnyLayout(HStackLayout(spacing: 8))
-                header {
-                    Label(
-                        info.trusted ? "Vehicle details" : "Unconfirmed vehicle",
-                        systemImage: info.trusted ? "checkmark.seal" : "questionmark.diamond"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(info.trusted ? AnyShapeStyle(.secondary) : AnyShapeStyle(VehicleStyle.warningText))
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    if !changing {
-                        Button {
-                            changing = true
-                        } label: {
-                            Label("Change", systemImage: "pencil").frame(minHeight: 32)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(vehicle.phase == .checking)
-                        .accessibilityLabel("Change vehicle")
-                        .accessibilityIdentifier("vehicle.change")
-                    }
-                }
+                Label(
+                    info.trusted ? "Vehicle details" : "Unconfirmed vehicle",
+                    systemImage: info.trusted ? "checkmark.seal" : "questionmark.diamond"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(info.trusted ? AnyShapeStyle(.secondary) : AnyShapeStyle(VehicleStyle.warningText))
                 if !info.trusted {
                     // The warning banner above carries this sentence while the details match the field.
                     if !vehicle.isUnverifiedCurrent {
@@ -505,12 +496,15 @@ struct VehicleSheet: View {
                 detailLine("Trim", info.trim)
                 detailLine("Engine", info.engine)
                 fact("VIN", info.vin, monospaced: true, spoken: VehicleStyle.spelled(info.vin))
-                if info.vin != vehicle.vinText {
-                    Text("This is the vehicle for the VIN looked up earlier, not the one now in the field.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    changing = true
+                } label: {
+                    Label("Edit vehicle", systemImage: "pencil").frame(maxWidth: .infinity, minHeight: 36)
                 }
+                .buttonStyle(.bordered)
+                .disabled(vehicle.phase == .checking)
+                .padding(.top, 6)
+                .accessibilityIdentifier("vehicle.change")
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
