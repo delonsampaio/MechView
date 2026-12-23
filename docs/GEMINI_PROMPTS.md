@@ -432,3 +432,15 @@ User: an independent auto mechanic, on an iPhone, on a shop floor, often one-han
 
 Give findings ordered by impact across all screens. For each: the screen, what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+), with a small text sketch where layout changes. Say which screens are fine as they are. Do not propose new features. The Prompt Playground is a developer tool: skip it. No code. Under 600 words.
 ```
+
+## [FOR VS CODE GEMINI] VIN flow UX review (model: Neon)
+
+```
+Act as a read-only UX reviewer. First read @GEMINI.md and follow its rules. Open and look at these screenshots: @docs/ui-review/vin/1-scan-sheet.png, @docs/ui-review/vin/2-scan-confirm.png, @docs/ui-review/vin/3-scan-already-saved.png, @docs/ui-review/vin/4-scan-picked.png, @docs/ui-review/vin/5-scan-empty.png. If you cannot see the images, say so and stop. Then read @MechView/Screens/VehicleSheet.swift, @MechView/Screens/VINScanViews.swift and @MechView/Screens/VINScanViewModel.swift.
+
+User: an independent auto mechanic, on an iPhone, on a shop floor, often one-handed with dirty hands. They want the car on the report with as few taps as possible, but never the wrong car. The owner found the earlier flow had too many confirmations. The data is test data; the simulator has no camera, so "Take photo" is hidden.
+
+Rules to keep: a clean video read is already looked up automatically; a doubtful read is looked up only after the user confirms it; the VIN goes only to NHTSA.
+
+Give findings ordered by impact: what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+) for each, with a small text sketch where layout changes. Say what is fine as it is. Do not propose new features. No code. Under 400 words.
+```
