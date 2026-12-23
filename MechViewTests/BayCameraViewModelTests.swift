@@ -12,6 +12,7 @@ private final class Rig {
     var outcome = ImportOutcome.started(UUID())
     var free: Int64 = .max
     var seconds = 10.0
+    var skipped = 0
     var time = Date(timeIntervalSince1970: 0)
 
     final class Idle: IdleTimerControlling {
@@ -19,15 +20,15 @@ private final class Rig {
         func setDisabled(_ disabled: Bool) { self.disabled = disabled }
     }
 
-    init(readiness: RecorderReadiness = .ready) {
-        recorder = FixtureBayRecorder(readiness: readiness)
+    init(readiness: RecorderReadiness = .ready, startDelay: Duration? = nil) {
+        recorder = FixtureBayRecorder(readiness: readiness, startDelay: startDelay)
     }
 
     lazy var model = BayCameraViewModel(
         recorder: recorder, store: store,
         importRecording: { [unowned self] url in imported.append(url); return outcome },
         duration: { [unowned self] _ in await seconds },
-        join: { segments, _ in (segments[0], 0) },
+        join: { [unowned self] segments, _ in (segments[0], await skipped) },
         freeBytes: { [unowned self] in free },
         idleTimer: idle, now: { [unowned self] in time })
 
@@ -166,5 +167,65 @@ struct BayCameraViewModelTests {
         #expect(!rig.model.isLong)
         await rig.advance(1)
         #expect(rig.model.isLong)
+    }
+
+    @Test func theCameraCannotBeClosedWhileARecordingIsStarting() async throws {
+        let rig = Rig(startDelay: .milliseconds(300))
+        await rig.model.open()
+        #expect(rig.model.canClose)
+        let start = Task { await rig.model.record() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!rig.model.canClose)
+        await start.value
+        #expect(!rig.model.canClose, "Nor while recording")
+        await rig.model.pause()
+        #expect(rig.model.canClose)
+    }
+
+    @Test func runningOutOfSpaceMidRecordingSaysSo() async {
+        let rig = Rig()
+        await rig.model.open()
+        await rig.model.record()
+        rig.free = 1_000
+        await rig.model.interrupted()
+        #expect(rig.model.state == .paused)
+        #expect(rig.model.message?.contains("space") == true)
+    }
+
+    @Test func aShortReadablePartDoesNotThrowTheRestAway() async {
+        let rig = Rig()
+        rig.seconds = 0.4
+        rig.skipped = 1
+        await rig.model.open()
+        await rig.model.record()
+        await rig.model.pause()
+        await rig.model.done()
+        #expect(rig.model.state == .recover)
+        #expect(rig.store.hasRecording)
+        #expect(rig.imported.isEmpty)
+    }
+
+    @Test func finishingTurnsTheFlashlightOff() async {
+        let rig = Rig()
+        rig.outcome = .rejected("No room.")
+        await rig.model.open()
+        await rig.model.toggleTorch()
+        #expect(rig.model.torchOn)
+        await rig.model.record()
+        await rig.model.pause()
+        await rig.model.done()
+        #expect(await !rig.recorder.reading().torchOn)
+    }
+
+    @Test func closingAfterTheRunStartedLeavesTheScreenHoldToProcessing() async {
+        let rig = Rig()
+        await rig.model.open()
+        await rig.model.record()
+        await rig.model.pause()
+        await rig.model.done()
+        #expect(!rig.idle.disabled, "Released before Processing takes its own")
+        rig.idle.disabled = true  // Processing's hold
+        await rig.model.close()
+        #expect(rig.idle.disabled)
     }
 }

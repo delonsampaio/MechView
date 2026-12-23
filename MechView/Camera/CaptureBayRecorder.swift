@@ -17,6 +17,8 @@ actor CaptureBayRecorder: BayRecorder {
     private var observers: [any NSObjectProtocol] = []
     /// How the phone was held at the first stretch, kept so all stretches join.
     private var lockedAngle: CGFloat?
+    /// Set by `shutdown`, so a start still in flight does not leave the camera on.
+    private var closed = false
     private var angleSource: (@MainActor @Sendable () -> CGFloat?)?
 
     init() {
@@ -40,7 +42,10 @@ actor CaptureBayRecorder: BayRecorder {
         guard await AVCaptureDevice.requestAccess(for: .audio) else { return .microphoneDenied }
         if device == nil, !configure() { return .unavailable }
         lockedAngle = nil
+        closed = false
         if !session.isRunning { session.startRunning() }
+        // Otherwise the phone mutes all haptics while the microphone is in use.
+        try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
         return .ready
     }
 
@@ -93,25 +98,35 @@ actor CaptureBayRecorder: BayRecorder {
     enum Failure: Error { case notReady, didNotStart }
 
     func startSegment(to url: URL) async throws {
-        if lockedAngle == nil { lockedAngle = await angleSource?() }
+        var angle = lockedAngle
+        if angle == nil { angle = await angleSource?() }
+        guard !closed else { throw Failure.notReady }
         if !session.isRunning { session.startRunning() }
-        // Starting on an inactive connection raises an exception, not an error.
-        guard !output.isRecording, let connection = output.connection(with: .video), connection.isActive
+        // Starting on an inactive connection raises an exception, not an error. No sound means no report.
+        guard !output.isRecording, let connection = output.connection(with: .video), connection.isActive,
+              output.connection(with: .audio)?.isActive == true
         else { throw Failure.notReady }
-        if let angle = lockedAngle, connection.isVideoRotationAngleSupported(angle) {
+        if let angle, connection.isVideoRotationAngleSupported(angle) {
             connection.videoRotationAngle = angle
         }
-        let delegate = SegmentDelegate()
+        // A file the system ends by itself (full disk, say) has to reach the screen.
+        let stopped = interruption
+        let delegate = SegmentDelegate { stopped.yield() }
         segment = delegate
         output.startRecording(to: url, recordingDelegate: delegate)
-        guard await delegate.started.value() else {
-            segment = nil
+        guard await delegate.started.value(), !closed else {
+            if segment === delegate { _ = await finishSegment() }
             throw Failure.didNotStart
         }
+        // Kept only once a stretch really started, so a failed try can be redone with the phone turned.
+        lockedAngle = angle
     }
 
     func finishSegment() async -> Bool {
         guard let delegate = segment else { return false }
+        delegate.askToStop()
+        // Stopping before the file has started would be ignored, and the wait below would never end.
+        _ = await delegate.started.value()
         if output.isRecording { output.stopRecording() }
         let usable = await delegate.finished.value()
         if segment === delegate { segment = nil }
@@ -135,6 +150,7 @@ actor CaptureBayRecorder: BayRecorder {
     }
 
     func shutdown() async {
+        closed = true
         if segment != nil { _ = await finishSegment() }
         setTorch(false)
         if session.isRunning { session.stopRunning() }
@@ -178,6 +194,17 @@ private final class Answer: Sendable {
 private final class SegmentDelegate: NSObject, AVCaptureFileOutputRecordingDelegate, Sendable {
     let started = Answer()
     let finished = Answer()
+    private let asked = Mutex(false)
+    private let onStoppedByItself: @Sendable () -> Void
+
+    init(onStoppedByItself: @escaping @Sendable () -> Void) {
+        self.onStoppedByItself = onStoppedByItself
+    }
+
+    /// We are stopping it, so the end that follows is not news.
+    func askToStop() {
+        asked.withLock { $0 = true }
+    }
 
     func fileOutput(
         _ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]
@@ -195,5 +222,6 @@ private final class SegmentDelegate: NSObject, AVCaptureFileOutputRecordingDeleg
         } ?? true
         started.give(false)
         finished.give(usable)
+        if !asked.withLock({ $0 }) { onStoppedByItself() }
     }
 }

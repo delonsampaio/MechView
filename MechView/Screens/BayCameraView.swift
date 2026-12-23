@@ -58,10 +58,6 @@ struct BayCameraView: View {
         [.ready, .recording, .paused].contains(model.state)
     }
 
-    private var canClose: Bool {
-        model.state != .recording && model.state != .finishing
-    }
-
     private var content: some View {
         VStack(spacing: 16) {
             topBar
@@ -106,7 +102,7 @@ struct BayCameraView: View {
                 .background(.black.opacity(0.55), in: Capsule())
             }
             HStack {
-                if canClose {
+                if model.canClose {
                     Button {
                         if model.state == .paused, model.hasFootage { asksToDiscard = true } else { onClose() }
                     } label: {

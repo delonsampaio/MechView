@@ -43,7 +43,7 @@ final class BayCameraViewModel: Identifiable {
     @ObservationIgnored private var banked = 0.0
     @ObservationIgnored private var stretchBegan: Date?
     /// An action is in flight, so a second tap does nothing.
-    @ObservationIgnored private var busy = false
+    private var busy = false
     @ObservationIgnored private var interruptedWhileBusy = false
 
     init(
@@ -70,6 +70,9 @@ final class BayCameraViewModel: Identifiable {
 
     var hasFootage: Bool { store.hasRecording }
 
+    /// Not while a stretch is starting, running or being joined: leaving then could orphan the camera.
+    var canClose: Bool { !busy && state != .recording && state != .finishing }
+
     // MARK: Opening and closing
 
     func open() async {
@@ -83,7 +86,8 @@ final class BayCameraViewModel: Identifiable {
 
     /// Leaving the screen. Whatever was filmed stays on disk.
     func close() async {
-        idleTimer.setDisabled(false)
+        // Once a run exists, Processing holds the screen awake itself; don't undo that.
+        if startedRun == nil { idleTimer.setDisabled(false) }
         if state == .recording { _ = await recorder.finishSegment() }
         await recorder.shutdown()
     }
@@ -158,7 +162,11 @@ final class BayCameraViewModel: Identifiable {
         }
         guard state == .recording else { return }
         await pause()
-        message = message ?? "Recording paused. What you filmed is saved."
+        if freeBytes() < Self.minimumFreeBytes {
+            message = "Recording stopped: the phone is almost out of space. What you filmed is saved."
+        } else {
+            message = message ?? "Recording paused. What you filmed is saved."
+        }
     }
 
     func toggleTorch() async {
@@ -208,11 +216,18 @@ final class BayCameraViewModel: Identifiable {
         let wasRecovering = state == .recover
         state = .finishing
         message = nil
+        await recorder.setTorch(false)
         let time = BackgroundTime()
         defer { time.end() }
         do {
             let joined = try await join(store.segments, store.joinedURL)
             if try await duration(joined.url) < 1 {
+                // With an unreadable stretch this may be all that is left of a long one: keep it.
+                if joined.skipped > 0 {
+                    state = .recover
+                    message = "Part of the recording couldn't be read, and what is left is under a second."
+                    return
+                }
                 discard()
                 await startCamera()
                 message = "That recording is too short. Record at least a few seconds."
@@ -222,6 +237,7 @@ final class BayCameraViewModel: Identifiable {
             case .started(let id):
                 lostPart = joined.skipped > 0
                 store.discard()
+                idleTimer.setDisabled(false)
                 startedRun = id
             case .rejected(let text), .failed(let text):
                 state = .recover

@@ -8,9 +8,12 @@ actor FixtureBayRecorder: BayRecorder {
     private(set) var started = 0
     private(set) var shutDown = false
     private var torch = false
+    /// Makes starting take a while, like a real camera.
+    private let startDelay: Duration?
     nonisolated let interruptions = AsyncStream<Void> { _ in }
 
-    init(readiness: RecorderReadiness = .ready) {
+    init(readiness: RecorderReadiness = .ready, startDelay: Duration? = nil) {
+        self.startDelay = startDelay
         self.readiness = readiness
     }
 
@@ -19,7 +22,8 @@ actor FixtureBayRecorder: BayRecorder {
         return readiness
     }
 
-    func startSegment(to url: URL) throws {
+    func startSegment(to url: URL) async throws {
+        if let startDelay { try await Task.sleep(for: startDelay) }
         started += 1
         try Data(repeating: 1, count: 16).write(to: url)
     }
