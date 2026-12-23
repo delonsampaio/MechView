@@ -25,6 +25,8 @@ public enum ArrowGeometry {
     private static let insetFraction: CGFloat = 0.02
     private static let tailFraction: CGFloat = 0.12
     private static let minTailFraction: CGFloat = 0.06
+    private static let marginFraction: CGFloat = 0.02
+    private static let minOutlineFraction: CGFloat = 0.2
 
     /// Candidate sides in tie-break order.
     private enum Side: CaseIterable {
@@ -57,6 +59,22 @@ public enum ArrowGeometry {
             case .bottom: image.height - box.maxY
             }
         }
+    }
+
+    /// The rectangle to draw around a defect `box`: a small margin on every side and at least 20 %
+    /// of the short image side each way, so the outline does not crowd a small defect. It is kept
+    /// inside the photo where possible and always contains the whole `box`.
+    public static func outlineRect(for box: CGRect, imageSize: CGSize) -> CGRect {
+        let short = min(imageSize.width, imageSize.height)
+        let margin = short * marginFraction
+        let minSide = short * minOutlineFraction
+        func span(_ mid: CGFloat, _ side: CGFloat, limit: CGFloat) -> (start: CGFloat, length: CGFloat) {
+            let length = min(max(side + 2 * margin, minSide), limit - 2 * margin)
+            return (min(max(mid - length / 2, margin), limit - margin - length), length)
+        }
+        let x = span(box.midX, box.width, limit: imageSize.width)
+        let y = span(box.midY, box.height, limit: imageSize.height)
+        return CGRect(x: x.start, y: y.start, width: x.length, height: y.length).union(box)
     }
 
     /// The callout for a defect `box` (pixels) on an image of `imageSize`.

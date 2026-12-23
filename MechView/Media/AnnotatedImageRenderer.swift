@@ -47,7 +47,7 @@ struct AnnotatedImageRenderer: Annotating {
         // Pixel size of the decoded bitmap. Drawing the CGImage (not a UIImage with orientation)
         // keeps pixel coordinates identical to the frame; frames are already upright.
         let size = CGSize(width: cgImage.width, height: cgImage.height)
-        let boxRect = box.pixelRect(in: size)
+        let boxRect = ArrowGeometry.outlineRect(for: box.pixelRect(in: size), imageSize: size)
         let callout = ArrowGeometry.callout(for: boxRect, imageSize: size)
         let short = min(size.width, size.height)
         let colour = Self.uiColor(for: severity)

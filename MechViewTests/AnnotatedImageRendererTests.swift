@@ -126,7 +126,8 @@ struct AnnotatedImageRendererTests {
     }
 
     @Test func arrowPixelsAppearOutsideBoxButInsideImage() async throws {
-        // 1000x1000, 100x100 box at the centre: all four sides tie, so the arrow comes from the top.
+        // 1000x1000, 100x100 box at the centre, drawn as a 200x200 square (400...600): all four
+        // sides tie, so the arrow comes from the top.
         let input = Self.greyFrame(width: 1000, height: 1000)
         let output = try await AnnotatedImageRenderer().annotate(
             frameJPEG: input, box: try Self.box(450, 450, 550, 550), severity: .red)
@@ -134,7 +135,7 @@ struct AnnotatedImageRendererTests {
         let boxRect = CGRect(x: 450, y: 450, width: 100, height: 100)
 
         // Shaft and head sit in the column above the box.
-        let above = raster.coloured(.red, in: CGRect(x: 470, y: 300, width: 60, height: 140))
+        let above = raster.coloured(.red, in: CGRect(x: 470, y: 250, width: 60, height: 140))
         #expect(above.count > 400, "expected a red arrow above the box, found \(above.count) px")
 
         // Nothing arrow-coloured inside the box (the outline may touch the border only).
@@ -142,9 +143,9 @@ struct AnnotatedImageRendererTests {
         #expect(interior.isEmpty, "found \(interior.count) red px inside the box")
 
         // The other three sides stay clear, so the arrow is on the chosen side only.
-        #expect(raster.coloured(.red, in: CGRect(x: 470, y: 565, width: 60, height: 300)).isEmpty)
-        #expect(raster.coloured(.red, in: CGRect(x: 100, y: 470, width: 330, height: 60)).isEmpty)
-        #expect(raster.coloured(.red, in: CGRect(x: 570, y: 470, width: 330, height: 60)).isEmpty)
+        #expect(raster.coloured(.red, in: CGRect(x: 470, y: 625, width: 60, height: 300)).isEmpty)
+        #expect(raster.coloured(.red, in: CGRect(x: 50, y: 470, width: 325, height: 60)).isEmpty)
+        #expect(raster.coloured(.red, in: CGRect(x: 625, y: 470, width: 325, height: 60)).isEmpty)
 
         // Every arrow-coloured pixel above the box lies inside the image (decoded size is the input's).
         #expect(raster.width == 1000 && raster.height == 1000)
@@ -209,7 +210,7 @@ struct AnnotatedImageRendererTests {
     func arrowTipLandsOnGeometryTip(_ testCase: TipCase) async throws {
         let normalized = try Self.box(testCase.box[0], testCase.box[1], testCase.box[2], testCase.box[3])
         let size = CGSize(width: testCase.width, height: testCase.height)
-        let boxRect = normalized.pixelRect(in: size)
+        let boxRect = ArrowGeometry.outlineRect(for: normalized.pixelRect(in: size), imageSize: size)
         guard case .arrow(let arrow) = ArrowGeometry.callout(for: boxRect, imageSize: size) else {
             Issue.record("expected an arrow for \(testCase.name)")
             return
@@ -222,7 +223,7 @@ struct AnnotatedImageRendererTests {
 
         // Arrow pixels only: leave out the box outline band.
         let short = CGFloat(min(testCase.width, testCase.height))
-        let band = short * 0.012
+        let band = short * 0.0165  // the whole stroke, dark border included
         let arrowPixels = raster.coloured(testCase.severity, in: raster.all).filter {
             !boxRect.insetBy(dx: -band, dy: -band).contains($0)
         }
@@ -269,8 +270,9 @@ struct AnnotatedImageRendererTests {
                 }
             }
         }
-        // ...while the outline itself is there, just outside.
-        #expect(!raster.coloured(.red, in: CGRect(x: 480, y: 495, width: 6, height: 10)).isEmpty, "outline left of the box")
+        // ...while the outline is drawn well clear of it, around a 200 px square.
+        #expect(!raster.coloured(.red, in: CGRect(x: 384, y: 495, width: 16, height: 10)).isEmpty, "outline left of the box")
+        #expect(raster.coloured(.red, in: CGRect(x: 420, y: 495, width: 60, height: 10)).isEmpty, "outline crowds the box")
     }
 
     @Test(arguments: [0, 255], Severity.allCases)
@@ -279,10 +281,10 @@ struct AnnotatedImageRendererTests {
             frameJPEG: Self.greyFrame(width: 1000, height: 1000, level: level),
             box: try Self.box(450, 450, 550, 550), severity: severity)
         let raster = try Raster(jpeg: output)
-        let above = raster.coloured(severity, in: CGRect(x: 470, y: 300, width: 60, height: 140))
+        let above = raster.coloured(severity, in: CGRect(x: 470, y: 250, width: 60, height: 140))
         #expect(above.count > 300, "\(severity) arrow on a \(level) frame: only \(above.count) px")
         // The box outline shows too.
-        #expect(!raster.coloured(severity, in: CGRect(x: 430, y: 480, width: 20, height: 40)).isEmpty)
+        #expect(!raster.coloured(severity, in: CGRect(x: 380, y: 480, width: 20, height: 40)).isEmpty)
     }
 
     /// On a white frame the white halo vanishes, so a thin dark outline sits outside it.
@@ -292,10 +294,10 @@ struct AnnotatedImageRendererTests {
             box: try Self.box(450, 450, 550, 550), severity: .yellow)
         let raster = try Raster(jpeg: output)
         // Arrow: vertical shaft above the box, centred on x = 500. The dark band lies 8 to 10 px from its axis.
-        #expect(raster.isDarkerThan(185, 509, 370), "no dark outline beside the shaft: \(raster.rgb(509, 370))")
-        #expect(raster.isDarkerThan(185, 491, 370), "no dark outline beside the shaft: \(raster.rgb(491, 370))")
+        #expect(raster.isDarkerThan(185, 509, 320), "no dark outline beside the shaft: \(raster.rgb(509, 320))")
+        #expect(raster.isDarkerThan(185, 491, 320), "no dark outline beside the shaft: \(raster.rgb(491, 320))")
         // Box: the dark band is 14 to 16 px outside the left edge.
-        #expect(raster.isDarkerThan(185, 435, 520), "no dark outline outside the box: \(raster.rgb(435, 520))")
+        #expect(raster.isDarkerThan(185, 385, 520), "no dark outline outside the box: \(raster.rgb(385, 520))")
         // Far from both, the white frame is untouched.
         #expect(!raster.isDarkerThan(240, 100, 100))
     }

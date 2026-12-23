@@ -183,6 +183,7 @@ The client sorts again with `FindingSorter` (deterministic; ties break by `times
 
 ## 9. Geometry and annotation
 - `NormalizedBox(ymin,xmin,ymax,xmax)` in 0–1000 → `PixelRect` on the extracted `CGImage` size (`x = xmin/1000 * width`, `y = ymin/1000 * height`).
+- `ArrowGeometry.outlineRect(box:imageSize:)`: the drawn box gets a 2 % margin per side and is at least 20 % of the short image side each way, so it does not crowd a small defect; it stays inside the photo where possible and always contains the model's box. The arrow is placed against this drawn box.
 - `ArrowGeometry.callout(box:imageSize:) -> Arrow(tail, tip)`:
   Pixel coordinates use a top-left origin (`ymin = 0` is the top edge).
   1. Rank the four sides by free image space beyond the box edge. Ties break in the order top, left, right, bottom.
