@@ -69,7 +69,8 @@ final class PhotoViewerModel {
         do {
             let plain = try await frames.sharpFrame(original: original, atSeconds: timestamp)
             let marked = needsArrow
-                ? try await annotator.annotate(frameJPEG: plain, box: card.box, severity: card.severity) : nil
+                ? try await annotator.annotate(
+                    frameJPEG: plain, box: card.box, severity: card.severity, exact: card.isExactBox) : nil
             guard selection == card.id, !Task.isCancelled else { return }
             sharp = Sharp(id: card.id, plain: plain, marked: marked)
         } catch {}

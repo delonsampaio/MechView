@@ -37,8 +37,12 @@ struct AnnotatedImageRenderer: Annotating {
         static let darkOutlineAlpha: CGFloat = 0.6
     }
 
-    @concurrent
     func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity) async throws -> Data {
+        try await annotate(frameJPEG: frameJPEG, box: box, severity: severity, exact: false)
+    }
+
+    @concurrent
+    func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity, exact: Bool) async throws -> Data {
         guard let box else { return frameJPEG }
         guard let source = CGImageSourceCreateWithData(frameJPEG as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
@@ -47,7 +51,8 @@ struct AnnotatedImageRenderer: Annotating {
         // Pixel size of the decoded bitmap. Drawing the CGImage (not a UIImage with orientation)
         // keeps pixel coordinates identical to the frame; frames are already upright.
         let size = CGSize(width: cgImage.width, height: cgImage.height)
-        let boxRect = ArrowGeometry.outlineRect(for: box.pixelRect(in: size), imageSize: size)
+        let pixels = box.pixelRect(in: size)
+        let boxRect = exact ? pixels : ArrowGeometry.outlineRect(for: pixels, imageSize: size)
         let callout = ArrowGeometry.callout(for: boxRect, imageSize: size)
         let short = min(size.width, size.height)
         let colour = Self.uiColor(for: severity)

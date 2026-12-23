@@ -598,6 +598,8 @@ struct ReportCard: Identifiable, Equatable {
     var timestamp: Double? = nil
     /// The mechanic changed this finding.
     var isEdited = false
+    /// The mechanic set the square, so redraws don't add room around it.
+    var isExactBox = false
 
     /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
     var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }

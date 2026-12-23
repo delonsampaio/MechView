@@ -99,9 +99,9 @@ struct DraftEditorTests {
         let card = try #require(rig.cards.last)
         #expect(card.severity == .green && card.customerSummary == "New words" && card.measuredValue == nil)
         #expect(card.isEdited && !rig.cards[0].isEdited)
-        #expect(card.annotatedURL == rig.store.url(for: .editedAnnotated(1, "f1", .green, [1, 2, 3, 4]), run: rig.run))
+        #expect(card.annotatedURL == rig.store.url(for: .editedAnnotated(1, "f1", .green, [1, 2, 3, 4], nil, false), run: rig.run))
         #expect(card.imageURL == card.annotatedURL)
-        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .green, [1, 2, 3, 4])) == Data("raw|green".utf8))
+        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .green, [1, 2, 3, 4], nil, false)) == Data("raw|green".utf8))
         #expect(try await rig.bytes(.report(1)) == report)
         #expect(try await rig.bytes(.pass1(1)) == Data("pass1".utf8))
         #expect(try await rig.bytes(.annotated(1, "f1")) == Data("old".utf8))
@@ -237,6 +237,6 @@ struct DraftEditorTests {
             ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f1", severity: .yellow)]),
             revision: 1, run: rig.run)
         await rig.model.load()
-        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .yellow, [1, 2, 3, 4])) == Data("raw|yellow".utf8))
+        #expect(try await rig.bytes(.editedAnnotated(1, "f1", .yellow, [1, 2, 3, 4], nil, false)) == Data("raw|yellow".utf8))
     }
 }

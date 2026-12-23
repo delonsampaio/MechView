@@ -119,6 +119,20 @@ struct AnnotatedImageRendererTests {
         #expect(raster.height == testCase.height)
     }
 
+    @Test func anExactSquareIsNotPadded() async throws {
+        // The 2% room would move the left edge from x 400 to 380; its colour stroke sits about 8 px outside.
+        let input = Self.greyFrame(width: 1000, height: 1000)
+        let box = try Self.box(400, 400, 600, 600)
+        let exact = try Raster(jpeg: try await AnnotatedImageRenderer().annotate(
+            frameJPEG: input, box: box, severity: .red, exact: true))
+        let padded = try Raster(jpeg: try await AnnotatedImageRenderer().annotate(
+            frameJPEG: input, box: box, severity: .red))
+        let red = AnnotatedImageRenderer.rgb(for: .red)
+        #expect(exact.matches(392, 500, red))
+        #expect(exact.isGrey(372, 500))
+        #expect(padded.matches(372, 500, red))
+    }
+
     @Test func nilBoxReturnsUnmodifiedPixels() async throws {
         let input = Self.greyFrame(width: 640, height: 480)
         let output = try await AnnotatedImageRenderer().annotate(frameJPEG: input, box: nil, severity: .yellow)

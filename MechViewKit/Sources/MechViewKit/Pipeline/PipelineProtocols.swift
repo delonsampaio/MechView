@@ -19,4 +19,15 @@ public protocol FrameSourceFactory: Sendable {
 /// Draws the callout arrow onto a JPEG frame. `box` is `nil` when the defect was not located.
 public protocol Annotating: Sendable {
     func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity) async throws -> Data
+    /// `exact` draws the square as given (the mechanic set it); otherwise it gets some room around it.
+    func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity, exact: Bool) async throws -> Data
+}
+
+extension Annotating {
+    /// For stand-ins that don't draw: exactness makes no difference to them.
+    public func annotate(
+        frameJPEG: Data, box: NormalizedBox?, severity: Severity, exact: Bool
+    ) async throws -> Data {
+        try await annotate(frameJPEG: frameJPEG, box: box, severity: severity)
+    }
 }

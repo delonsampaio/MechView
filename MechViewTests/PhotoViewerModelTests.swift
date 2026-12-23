@@ -22,6 +22,11 @@ private struct FakeAnnotator: Annotating {
     func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity) async throws -> Data {
         frameJPEG + Data("+\(box?.array ?? [])\(severity.rawValue)".utf8)
     }
+
+    func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity, exact: Bool) async throws -> Data {
+        let plain = try await annotate(frameJPEG: frameJPEG, box: box, severity: severity)
+        return exact ? plain + Data("!exact".utf8) : plain
+    }
 }
 
 @MainActor
@@ -83,6 +88,14 @@ struct PhotoViewerModelTests {
         #expect(model.sharpData(for: "f1") == Data("sharp".utf8))
         await model.loadSharp()
         #expect(reader.times == [3])
+    }
+
+    @Test func theViewerPassesExactnessToTheRedraw() async {
+        var exact = card("f1", .yellow)
+        exact.isExactBox = true
+        let model = model([exact])
+        await model.loadSharp()
+        #expect(model.sharpData(for: "f1") == Data("sharp+[100, 200, 300, 400]yellow!exact".utf8))
     }
 
     @Test func aFrameThatArrivesAfterSwipingAwayIsDropped() async {
