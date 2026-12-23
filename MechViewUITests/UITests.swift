@@ -369,7 +369,7 @@ final class UITests: XCTestCase {
         capture("finished-run-needs-checking")
     }
 
-    func testVerifyNoteAppearsForASwappedCandidate() {
+    func testADoubtfulVINIsConfirmedOnce() {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)
         openVehicleSheet(in: app)
@@ -380,17 +380,19 @@ final class UITests: XCTestCase {
             candidates.element(boundBy: 1).descendants(matching: .any)["vehicle.scanVerifyBadge"].exists,
             "The second row carries the Verify characters badge")
 
-        candidates.element(boundBy: 1).buttons.firstMatch.tap()
-        let note = app.descendants(matching: .any)["vehicle.scanVerifyNote"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5), "A swapped read leaves a note under the field")
+        // A doubtful read is confirmed once: one button checks it and looks it up.
+        let confirm = app.buttons["vehicle.scanConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "The doubtful row offers It matches")
+        XCTAssertEqual(app.buttons.matching(identifier: "vehicle.scanConfirm").count, 1, "Clean reads don't")
+        capture("scan-confirm")
+        confirm.tap()
+        XCTAssertFalse(candidates.firstMatch.waitForExistence(timeout: 2), "The list closes")
         XCTAssertEqual(spokenFree(app.textFields["vehicle.vinField"].value), "1M8GDM9AXKP042788")
-        capture("scan-verify-note")
-
-        // Editing the field takes the note away.
-        let field = app.textFields["vehicle.vinField"]
-        field.tap()
-        field.typeText("A")
-        XCTAssertFalse(note.waitForExistence(timeout: 2), "The note goes when the field text changes")
+        XCTAssertFalse(app.descendants(matching: .any)["vehicle.scanVerifyNote"].exists, "No second warning")
+        app.buttons["vehicle.done"].tap()
+        let open = app.buttons["report.addVehicle"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertEqual(open.label, "View or edit vehicle", "The VIN was saved without another tap")
     }
 
     func testNoCameraOptionInSimulator() {

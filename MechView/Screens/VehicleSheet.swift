@@ -213,10 +213,17 @@ struct VehicleSheet: View {
     @ViewBuilder
     private var scanSection: some View {
         if let scan {
-            VINScanSection(scan: scan, onPick: { vin in
-                pickedVIN = vin
-                onPick(vin)
-            })
+            VINScanSection(
+                scan: scan,
+                onPick: { vin in
+                    pickedVIN = vin
+                    onPick(vin)
+                },
+                onConfirm: { vin in
+                    pickedVIN = vin
+                    onPick(vin)
+                    start { await vehicle.lookUp() }
+                })
         }
     }
 

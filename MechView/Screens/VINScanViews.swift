@@ -4,11 +4,14 @@ import SwiftUI
 import UIKit
 
 /// "Scan VIN" in the vehicle sheet: the menu, the camera message, the progress or empty/failure line and the
-/// candidate rows. Picking a candidate only fills the VIN field (`onPick`); the mechanic still taps Look up.
+/// candidate rows. Picking a clean candidate only fills the VIN field (`onPick`); the mechanic still taps Look up.
+/// A "Verify characters" read is confirmed once, on its row, and is looked up (`onConfirm`).
 struct VINScanSection: View {
     let scan: VINScanViewModel
     /// Receives the picked VIN (the sheet puts it in the field).
     let onPick: (String) -> Void
+    /// The mechanic checked a doubtful VIN against the car: fill the field and look it up.
+    let onConfirm: (String) -> Void
 
     @State private var showsCamera = false
     @State private var showsPhotoPicker = false
@@ -171,7 +174,7 @@ struct VINScanSection: View {
     private var candidatesList: some View {
         if !scan.candidates.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Possible VINs. Tap one to use it.")
+                Text("Possible VINs. Tap one to use it, or type it below.")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 ForEach(scan.candidates) { candidate in
@@ -184,10 +187,13 @@ struct VINScanSection: View {
     /// Fills the field and clears the list, keeping the verify note the pick set.
     private func choose(_ candidate: VINCandidate) {
         let vin = scan.pick(candidate)
-        let note = scan.verifyNote
+        // The row already asked for the check, so no second note. A failed check digit is never
+        // looked up from here.
+        let confirmed = candidate.needsVerification
+        let note = confirmed ? nil : scan.verifyNote
         scan.reset()
         scan.verifyNote = note
-        onPick(vin)
+        if confirmed { onConfirm(vin) } else { onPick(vin) }
     }
 }
 
@@ -200,7 +206,8 @@ struct VINCandidateRow: View {
     let onTap: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    static let verifyBadgeText = "Verify characters"
+    static let verifyBadgeText = "Check against the car"
+    static let confirmText = "It matches: look it up"
     static let mismatchBadgeText = "VIN looks mistyped \u{2014} check against the car"
 
     var body: some View {
@@ -218,12 +225,19 @@ struct VINCandidateRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("VIN \(Self.spelled(candidate.vin)), \(Self.sourceText(for: candidate))")
-            .accessibilityHint("Puts this VIN in the field")
+            .accessibilityHint(candidate.needsVerification ? "Looks this VIN up" : "Puts this VIN in the field")
             if candidate.needsVerification {
                 badge(Self.verifyBadgeText)
             }
             if candidate.checksumMismatch {
                 badge(Self.mismatchBadgeText)
+            }
+            if candidate.needsVerification {
+                Button(action: onTap) {
+                    Text(Self.confirmText).font(.headline).frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("vehicle.scanConfirm")
             }
         }
         .padding(12)
