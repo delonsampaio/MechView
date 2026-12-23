@@ -91,8 +91,67 @@ struct ReportEditsTests {
 
     @Test func editedPictureNameFollowsColourAndBoxAndStaysInsideTheRun() {
         #expect(RunFile.edits(2).relativePath == "r2/edits.json")
-        #expect(RunFile.editedAnnotated(2, "f1", .green, [1, 2, 3, 4]).relativePath
+        #expect(RunFile.editedAnnotated(2, "f1", .green, [1, 2, 3, 4], nil, false).relativePath
             == "r2/edits/annotated/f1-green-1-2-3-4.jpg")
-        #expect(!RunFile.editedAnnotated(2, "../x", .red, []).relativePath.contains(".."))
+        #expect(!RunFile.editedAnnotated(2, "../x", .red, [], nil, false).relativePath.contains(".."))
+    }
+}
+
+struct ReportEditsPictureTests {
+    private func boxed(_ edit: FindingOverride) -> MergedFinding {
+        let entry = ReportFinding(
+            finding: finding("f1", .red), hasArrow: true, box2d: [100, 100, 200, 200], usedTimestamp: 5)
+        let report = InspectionReport(
+            runID: UUID(), createdAt: Date(timeIntervalSince1970: 0), modelID: "m", findings: [entry])
+        return ReportEdits.merge(report, with: edits([edit])).findings[0]
+    }
+
+    @Test func aSetSquareReplacesTheBoxAndIsExact() {
+        let merged = boxed(FindingOverride(findingID: "f1", squareBox: [300, 300, 500, 500]))
+        #expect(merged.entry.box2d == [300, 300, 500, 500])
+        #expect(merged.entry.hasArrow)
+        #expect(merged.isExactBox)
+        #expect(merged.isEdited)
+    }
+
+    @Test func anEmptySquareRemovesBoxAndArrow() {
+        let merged = boxed(FindingOverride(findingID: "f1", squareBox: []))
+        #expect(merged.entry.box2d == nil)
+        #expect(!merged.entry.hasArrow)
+        #expect(!merged.isExactBox)
+    }
+
+    @Test func aNewFrameChangesOnlyTheTimestamp() {
+        let merged = boxed(FindingOverride(findingID: "f1", frameTimestamp: 7.25))
+        #expect(merged.entry.usedTimestamp == 7.25)
+        #expect(merged.entry.box2d == [100, 100, 200, 200])
+        #expect(!merged.isExactBox)
+    }
+
+    @Test func aSquareThatIsNotFourValuesInRangeIsIgnored() {
+        for bad in [[1, 2, 3], [0, 0, 2000, 10], [500, 500, 400, 600]] {
+            let merged = boxed(FindingOverride(findingID: "f1", squareBox: bad))
+            #expect(merged.entry.box2d == [100, 100, 200, 200])
+            #expect(!merged.isExactBox)
+        }
+    }
+
+    @Test func pictureEditsAreNotEmptyAndOldFilesStillDecode() throws {
+        #expect(!FindingOverride(findingID: "f1", squareBox: []).isEmpty)
+        #expect(!FindingOverride(findingID: "f1", frameTimestamp: 1).isEmpty)
+        let old = #"{"findingID":"f1","severity":"green"}"#
+        let decoded = try JSONDecoder().decode(FindingOverride.self, from: Data(old.utf8))
+        #expect(decoded.squareBox == nil && decoded.frameTimestamp == nil)
+    }
+
+    @Test func pictureFilesGetTheirOwnNames() {
+        #expect(RunFile.editedFrame(2, "f1", 7250).relativePath == "r2/edits/frames/f1-7250.jpg")
+        let box = [1, 2, 3, 4]
+        let names = [
+            RunFile.editedAnnotated(2, "f1", .red, box, nil, false),
+            RunFile.editedAnnotated(2, "f1", .red, box, 7250, false),
+            RunFile.editedAnnotated(2, "f1", .red, box, nil, true),
+        ].map(\.relativePath)
+        #expect(Set(names).count == 3)
     }
 }

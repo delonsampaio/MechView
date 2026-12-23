@@ -98,7 +98,9 @@ public enum RunFile: Sendable, Equatable {
     case edits(Int)
     /// A redrawn picture for an edited finding. The name encodes colour and box, so a change
     /// never reuses a stale file.
-    case editedAnnotated(Int, String, Severity, [Int])
+    case editedAnnotated(Int, String, Severity, [Int], Int?, Bool)
+    /// The frame the mechanic picked, named by its time in milliseconds.
+    case editedFrame(Int, String, Int)
     /// The vehicle for the whole inspection (VIN, decode, recalls). One per run, not per revision.
     case vehicle
 
@@ -115,8 +117,13 @@ public enum RunFile: Sendable, Equatable {
         case .annotated(let r, let id): return "r\(r)/annotated/\(Self.safeID(id)).jpg"
         case .report(let r): return "r\(r)/report.json"
         case .edits(let r): return "r\(r)/edits.json"
-        case .editedAnnotated(let r, let id, let severity, let box):
-            let suffix = ([severity.rawValue] + box.map(String.init)).joined(separator: "-")
+        case .editedFrame(let r, let id, let milliseconds):
+            return "r\(r)/edits/frames/\(Self.safeID(id))-\(milliseconds).jpg"
+        case .editedAnnotated(let r, let id, let severity, let box, let milliseconds, let exact):
+            var parts = [severity.rawValue] + box.map(String.init)
+            if let milliseconds { parts.append("t\(milliseconds)") }
+            if exact { parts.append("exact") }
+            let suffix = parts.joined(separator: "-")
             return "r\(r)/edits/annotated/\(Self.safeID(id))-\(suffix).jpg"
         case .vehicle: return "vehicle.json"
         }

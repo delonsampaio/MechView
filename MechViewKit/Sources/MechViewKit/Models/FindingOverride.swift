@@ -13,6 +13,10 @@ public struct FindingOverride: Codable, Sendable, Equatable {
     public var removed: Bool?
     /// `nil` leaves the AI's value; an empty string clears it.
     public var measuredValue: String?
+    /// The square: `nil` leaves the AI's, `[]` removes it, four values set it (`[ymin, xmin, ymax, xmax]`).
+    public var squareBox: [Int]?
+    /// A different moment of the video for the photo.
+    public var frameTimestamp: Double?
 
     public init(
         findingID: String,
@@ -20,7 +24,9 @@ public struct FindingOverride: Codable, Sendable, Equatable {
         customerSummary: String? = nil,
         component: String? = nil,
         removed: Bool? = nil,
-        measuredValue: String? = nil
+        measuredValue: String? = nil,
+        squareBox: [Int]? = nil,
+        frameTimestamp: Double? = nil
     ) {
         self.findingID = findingID
         self.severity = severity
@@ -28,11 +34,14 @@ public struct FindingOverride: Codable, Sendable, Equatable {
         self.component = component
         self.removed = removed
         self.measuredValue = measuredValue
+        self.squareBox = squareBox
+        self.frameTimestamp = frameTimestamp
     }
 
     /// Changes nothing, so it is not worth keeping.
     public var isEmpty: Bool {
         severity == nil && customerSummary == nil && component == nil && removed != true && measuredValue == nil
+            && squareBox == nil && frameTimestamp == nil
     }
 
     /// What the mechanic changed: a field equal to the AI's (ignoring outer spaces) stays unset.

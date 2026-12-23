@@ -780,7 +780,7 @@ final class ReportViewModel {
         let id = entry.finding.id
         guard let box = entry.box2d, let normalized = NormalizedBox(array: box),
               let frame = try await store.read(.frame(revision, id), run: runID) else { return nil }
-        let file = RunFile.editedAnnotated(revision, id, severity, box)
+        let file = RunFile.editedAnnotated(revision, id, severity, box, nil, false)
         let url = store.url(for: file, run: runID)
         if !FileManager.default.fileExists(atPath: url.path) {
             let image = try await annotator.annotate(frameJPEG: frame, box: normalized, severity: severity)

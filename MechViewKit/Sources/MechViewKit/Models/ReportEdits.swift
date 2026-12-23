@@ -26,6 +26,8 @@ public struct ReportEdits: Codable, Sendable, Equatable {
 public struct MergedFinding: Sendable, Equatable {
     public let entry: ReportFinding
     public let isEdited: Bool
+    /// The mechanic set this square, so it is drawn exactly, with no added room.
+    public let isExactBox: Bool
 }
 
 /// A report as the mechanic left it.
@@ -45,6 +47,7 @@ extension ReportEdits {
         for entry in report.findings {
             var entry = entry
             let override = edits[findingID: entry.finding.id]
+            var isExactBox = false
             if let override {
                 entry.finding.severity = override.severity ?? entry.finding.severity
                 entry.finding.component = override.component ?? entry.finding.component
@@ -52,8 +55,19 @@ extension ReportEdits {
                 if let measured = override.measuredValue {
                     entry.finding.measuredValue = measured.isEmpty ? nil : measured
                 }
+                if let square = override.squareBox {
+                    if square.isEmpty {
+                        entry.box2d = nil
+                        entry.hasArrow = false
+                    } else if let box = NormalizedBox(array: square) {
+                        entry.box2d = box.array
+                        entry.hasArrow = true
+                        isExactBox = true
+                    }
+                }
+                entry.usedTimestamp = override.frameTimestamp ?? entry.usedTimestamp
             }
-            let merged = MergedFinding(entry: entry, isEdited: override != nil)
+            let merged = MergedFinding(entry: entry, isEdited: override != nil, isExactBox: isExactBox)
             if override?.removed == true {
                 removed.append(merged)
             } else {
