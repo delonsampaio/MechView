@@ -200,6 +200,39 @@ final class HomeViewModel {
         return reject(keyProblem, deleting: url)
     }
 
+    /// Imports what the bay camera recorded. The camera keeps `recording` until a run exists, so this works on a
+    /// copy. It never asks about a long video (the timer showed it) and leaves messages to the camera screen.
+    func importRecording(_ recording: URL) async -> ImportOutcome {
+        discardPending()
+        if let keyProblem { return .rejected(keyProblem) }
+        let copy: URL
+        let duration: Double
+        do {
+            copy = try VideoFile.copyToTemporary(recording).url
+        } catch {
+            return .rejected("There isn't enough free space to analyze this recording. It is kept; free up storage and try again.")
+        }
+        do {
+            duration = try await durationLoader(copy)
+        } catch {
+            removeFile(copy)
+            return .failed("The recording couldn't be read.")
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? NSNumber)?.int64Value ?? 0
+        switch ImportPolicy.check(durationSeconds: duration, fileBytes: bytes, freeBytes: freeBytes()) {
+        case .tooShort:
+            removeFile(copy)
+            return .rejected("That recording is too short.")
+        case .notEnoughSpace:
+            removeFile(copy)
+            return .rejected("There isn't enough free space to analyze this recording. It is kept; free up storage and try again.")
+        case .longWarning, .ok:
+            let outcome = await createRunAndStart(copy, durationSeconds: duration)
+            if case .failed = outcome { errorMessage = nil }
+            return outcome
+        }
+    }
+
     /// Takes the waiting import out of the model, synchronously. The confirmation dialog resets its
     /// binding (which calls `cancelPendingImport`) in the same pass as the button action, so the
     /// button must claim the import before it starts any async work. After a claim,

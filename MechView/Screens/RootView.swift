@@ -7,6 +7,8 @@ struct RootView: View {
     @State private var path: [Route] = []
     @State private var home: HomeViewModel
     @State private var showsPlayground = false
+    @State private var camera: BayCameraViewModel?
+    @State private var hasPendingRecording = false
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -19,10 +21,25 @@ struct RootView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            HomeView(model: home, navigate: { path.append($0) }, onOpenPlayground: { showsPlayground = true })
+            HomeView(
+                model: home, navigate: { path.append($0) }, onOpenPlayground: { showsPlayground = true },
+                onRecord: environment.makeRecorder.map { make in { openCamera(make()) } },
+                hasPendingRecording: hasPendingRecording)
+                .onAppear { hasPendingRecording = environment.pendingRecording.hasRecording }
                 .navigationDestination(for: Route.self) { route in
                     destination(for: route)
                 }
+        }
+        .fullScreenCover(item: $camera, onDismiss: {
+            hasPendingRecording = environment.pendingRecording.hasRecording
+        }) { model in
+            BayCameraView(
+                model: model,
+                onClose: { camera = nil },
+                onStarted: {
+                    camera = nil
+                    path.append(.processing($0))
+                })
         }
         .sheet(isPresented: $showsPlayground) {
             PlaygroundView(
@@ -34,6 +51,14 @@ struct RootView: View {
                     redactor: environment.redactor),
                 onDone: { showsPlayground = false })
         }
+    }
+
+    private func openCamera(_ recorder: any BayRecorder) {
+        let home = home
+        camera = BayCameraViewModel(
+            recorder: recorder, store: environment.pendingRecording,
+            importRecording: { await home.importRecording($0) },
+            idleTimer: SystemIdleTimer())
     }
 
     @ViewBuilder

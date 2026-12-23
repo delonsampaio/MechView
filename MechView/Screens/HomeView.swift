@@ -8,6 +8,9 @@ struct HomeView: View {
     let navigate: (Route) -> Void
     /// Opens the hidden Prompt Playground (long press on the title).
     var onOpenPlayground: () -> Void = {}
+    /// Opens the bay camera. `nil` where there is no camera.
+    var onRecord: (() -> Void)?
+    var hasPendingRecording = false
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var isLoadingPick = false
@@ -16,6 +19,15 @@ struct HomeView: View {
         List {
             if let problem = model.keyProblem {
                 Section { KeyBanner(message: problem) }
+            }
+            if hasPendingRecording, let onRecord {
+                Section {
+                    Button(action: onRecord) {
+                        Label("Unfinished recording", systemImage: "video.badge.ellipsis")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("home.pendingRecording")
+                }
             }
             Section {
                 ForEach(model.rows) { row in
@@ -41,7 +53,7 @@ struct HomeView: View {
                 .allowsHitTesting(false)
             }
         }
-        .safeAreaInset(edge: .bottom) { newInspectionButton }
+        .safeAreaInset(edge: .bottom) { startButtons }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -75,10 +87,33 @@ struct HomeView: View {
 
     // MARK: Pieces
 
-    private var newInspectionButton: some View {
+    /// Record is the main way in; picking a video stays available under it.
+    private var startButtons: some View {
+        VStack(spacing: 8) {
+            if let onRecord {
+                Button(action: onRecord) {
+                    Label("Record inspection", systemImage: "video.fill")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(.white)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .disabled(!model.canImport)
+                .opacity(model.canImport ? 1 : 0.4)
+                .accessibilityIdentifier("home.record")
+            }
+            chooseVideoButton
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var chooseVideoButton: some View {
         // The label closure is nonisolated, so read the state here. The long-import flag covers the
         // copy that starts after "Analyze anyway", when the picker's own spinner is already gone.
         let loading = isLoadingPick || model.isImportingConfirmed
+        let secondary = onRecord != nil
         return PhotosPicker(selection: $pickerItem, matching: .videos) {
             HStack(spacing: 8) {
                 if loading {
@@ -86,18 +121,17 @@ struct HomeView: View {
                 } else {
                     Image(systemName: "video.badge.plus")
                 }
-                Text(loading ? "Loading video\u{2026}" : "New inspection")
+                Text(loading ? "Loading video\u{2026}" : "Choose video")
                     .fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundStyle(.white)
-            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(secondary ? Color.accentColor : Color.white)
+            .background(
+                secondary ? Color.accentColor.opacity(0.12) : Color.accentColor,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .disabled(!model.canImport || loading)
         .opacity(model.canImport ? 1 : 0.4)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.bar)
         .accessibilityIdentifier("home.newInspection")
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }

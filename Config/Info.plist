@@ -6,5 +6,7 @@
 	<string>$(GEMINI_API_KEY)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>MechView uses the camera to photograph vehicle VIN labels and record inspection videos.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MechView records your narration with each walkaround video; the report is made from what you say.</string>
 </dict>
 </plist>

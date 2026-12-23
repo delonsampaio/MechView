@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MechViewKit
 import UIKit
@@ -78,6 +79,10 @@ final class AppEnvironment {
     let vinReader: any VINReading
     let videoVINFinder: any VideoVINFinding
     let cameraAccess: any CameraAccessChecking
+    /// The walkaround being recorded, kept until its run exists.
+    let pendingRecording: PendingRecordingStore
+    /// Makes the bay camera. `nil` where the device has none.
+    let makeRecorder: (@MainActor () -> any BayRecorder)?
 
     /// The report's full-screen photos. The full-size frame comes from the run's original video.
     func makePhotoViewerModel(runID: UUID, sections: [ReportSection], startID: String) -> PhotoViewerModel {
@@ -146,6 +151,13 @@ final class AppEnvironment {
         self.vinReader = reader
         self.videoVINFinder = VideoVINFinder(reader: reader)
         self.cameraAccess = SystemCameraAccess()
+        self.pendingRecording = PendingRecordingStore(
+            directory: URL.applicationSupportDirectory.appendingPathComponent("PendingRecording", isDirectory: true))
+        var makeRecorder: (@MainActor () -> any BayRecorder)?
+        if AVCaptureDevice.default(for: .video) != nil {
+            makeRecorder = { CaptureBayRecorder() }
+        }
+        self.makeRecorder = makeRecorder
         self.pipeline = ReportPipeline(
             store: store,
             service: service,
@@ -174,7 +186,10 @@ final class AppEnvironment {
         vehicleProvider: any VehicleDataProvider = FixtureVehicleProvider(),
         vinReader: any VINReading = VisionVINReader(),
         videoVINFinder: (any VideoVINFinding)? = nil,
-        cameraAccess: any CameraAccessChecking = SystemCameraAccess()
+        cameraAccess: any CameraAccessChecking = SystemCameraAccess(),
+        pendingRecording: PendingRecordingStore = PendingRecordingStore(
+            directory: URL.temporaryDirectory.appendingPathComponent("MechViewFixtureRecording")),
+        makeRecorder: (@MainActor () -> any BayRecorder)? = nil
     ) {
         self.store = store
         self.pipeline = pipeline
@@ -187,6 +202,8 @@ final class AppEnvironment {
         self.vinReader = vinReader
         self.videoVINFinder = videoVINFinder ?? VideoVINFinder(reader: vinReader)
         self.cameraAccess = cameraAccess
+        self.pendingRecording = pendingRecording
+        self.makeRecorder = makeRecorder
     }
     #endif
 }

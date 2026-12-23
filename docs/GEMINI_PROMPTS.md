@@ -444,3 +444,23 @@ Rules to keep: a clean video read is already looked up automatically; a doubtful
 
 Give findings ordered by impact: what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+) for each, with a small text sketch where layout changes. Say what is fine as it is. Do not propose new features. No code. Under 400 words.
 ```
+
+## [FOR VS CODE GEMINI] Bay camera design review (model: Carbon)
+
+```
+Act as a read-only reviewer. First read @GEMINI.md and follow its rules. Review the design @docs/superpowers/specs/2026-12-23-m2-bay-camera-design.md against @CLAUDE.md, @MechView/Screens/HomeView.swift, @MechView/Screens/RunViewModels.swift and @MechView/Media/VideoImporter.swift. iOS 18+, Swift 6 strict concurrency, no third-party SDKs.
+
+Check: (1) AVFoundation correctness: segment recording with AVCaptureMovieFileOutput, joining with AVMutableComposition and a passthrough export, rotation handling with RotationCoordinator, torch, 1x zoom on a virtual device, and reading audio levels for a meter before and during recording; (2) interruption and app-kill recovery: any way footage can be lost; (3) Swift 6 isolation problems; (4) UX for a mechanic on a shop floor with dirty hands. Cite official Apple documentation URLs for API claims, and say so if you cannot browse. Do not propose features listed as non-goals. No code. Findings ordered by impact, each marked must-fix or suggestion. Under 600 words.
+```
+
+## [FOR VS CODE GEMINI] Bay camera screen UX review (model: Neon)
+
+```
+Act as a read-only UX reviewer. First read @GEMINI.md and follow its rules. Open and look at these screenshots: @docs/ui-review/camera/1-home.png, @docs/ui-review/camera/2-ready.png, @docs/ui-review/camera/3-recording.png, @docs/ui-review/camera/4-paused.png, @docs/ui-review/camera/5-recover.png. If you cannot see the images, say so and stop. Then read @MechView/Screens/BayCameraView.swift and @MechView/Screens/HomeView.swift.
+
+User: an independent auto mechanic, on an iPhone, on a noisy shop floor, often one-handed with dirty hands. They record a narrated walkaround of a car and send it for analysis. The simulator has no camera, so the picture area is black here; on a phone the live camera fills it.
+
+Decided already, do not reopen: Done appears only once paused; Done goes straight to analysis with no playback; no zoom, front camera or photo mode.
+
+Give findings ordered by impact: what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+) for each, with a small text sketch where layout changes. Include legibility over a bright or busy live picture. Say what is fine as it is. No code. Under 400 words.
+```

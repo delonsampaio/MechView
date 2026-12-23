@@ -42,6 +42,11 @@ enum UITestFixture: String, Sendable {
     /// Like `runFinishes`, but the video holds only a VIN that needs checking.
     case runFinishesCheck = "run-finishes-check"
 
+    /// The mixed report with a pretend bay camera.
+    case cameraReady = "camera-ready"
+    /// Like `cameraReady`, with a recording left over from earlier.
+    case cameraLeftover = "camera-leftover"
+
     static let launchArgument = "-UITestFixture"
 
     /// The fixture named after `-UITestFixture` in `arguments`, if any.
@@ -63,6 +68,14 @@ extension AppEnvironment {
         let playgroundConfig = PlaygroundConfigStore(
             defaults: UserDefaults(suiteName: "mechview.uitest.playground") ?? .standard)
         playgroundConfig.reset()
+        let pending = PendingRecordingStore(directory: root.appendingPathComponent("PendingRecording"))
+        if fixture == .cameraLeftover, let url = try? pending.newSegmentURL(now: Date()) {
+            try? Data(repeating: 1, count: 16).write(to: url)
+        }
+        var makeRecorder: (@MainActor () -> any BayRecorder)?
+        if fixture == .cameraReady || fixture == .cameraLeftover {
+            makeRecorder = { FixtureBayRecorder() }
+        }
         self.init(
             store: store,
             pipeline: FixturePipeline(store: store, fixture: fixture),
@@ -73,7 +86,9 @@ extension AppEnvironment {
             vehicleProvider: fixture.usesReadyVehicleProvider ? ReadyVehicleProvider() : FixtureVehicleProvider(),
             vinReader: FixtureVINReader(findsVIN: fixture != .vinScanEmpty),
             videoVINFinder: FixtureVideoVINFinder(candidates: fixture.videoCandidates),
-            cameraAccess: FixtureCameraAccess())
+            cameraAccess: FixtureCameraAccess(),
+            pendingRecording: pending,
+            makeRecorder: makeRecorder)
     }
 }
 
@@ -297,7 +312,7 @@ enum FixtureBuilder {
             durationSeconds: 95, stage: .rendered, revision: 1)
         do {
             switch fixture {
-            case .reportMixed, .vehicleReady, .vinScanReady, .vinScanEmpty:
+            case .reportMixed, .vehicleReady, .vinScanReady, .vinScanEmpty, .cameraReady, .cameraLeftover:
                 let report = try await seed(
                     store, state: base, findings: mixedFindings, boxes: mixedBoxes, created: created)
                 if fixture.hasOriginalVideo {
