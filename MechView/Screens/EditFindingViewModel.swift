@@ -1,6 +1,7 @@
 import Foundation
 import MechViewKit
 import Observation
+import UIKit
 
 /// A moment of the video the mechanic picked, not yet saved.
 struct PickedFrame: Equatable, Sendable {
@@ -27,7 +28,12 @@ final class EditFindingViewModel: Identifiable {
     /// A newly picked frame; `nil` keeps whatever is saved.
     var frame: PickedFrame?
     /// The picture as it will look, once the adjuster changed something.
-    private(set) var preview: Data?
+    private(set) var preview: Data? {
+        didSet { previewImage = preview.flatMap(UIImage.init(data:)) }
+    }
+    private(set) var previewImage: UIImage?
+    /// The adjusted frame and square, to redraw the preview in another colour.
+    @ObservationIgnored private var adjusted: (photo: Data, box: [Int]?)?
     private(set) var errorMessage: String?
     private(set) var isSaving = false
 
@@ -72,7 +78,15 @@ final class EditFindingViewModel: Identifiable {
             frame = PickedFrame(timestamp: adjuster.selectedTime, jpeg: photo)
         }
         guard adjuster.boxChanged || adjuster.frameChanged, let photo = adjuster.photo else { return }
-        preview = await report.preview(photo, box: adjuster.box, severity: severity)
+        adjusted = (photo, adjuster.box)
+        await refreshPreview()
+    }
+
+    func refreshPreview() async {
+        guard let adjusted else { return }
+        let wanted = severity
+        let drawn = await report.preview(adjusted.photo, box: adjusted.box, severity: wanted)
+        if wanted == severity { preview = drawn }
     }
 
     private var draft: FindingOverride {

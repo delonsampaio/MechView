@@ -26,6 +26,7 @@ struct SquareGeometryTests {
         #expect(hit(114, 96) == .topRight)
         #expect(hit(96, 114) == .bottomLeft)
         #expect(hit(114, 114) == .bottomRight)
+        #expect(hit(105, 105) == .move, "the middle still moves it")
     }
 
     @Test func movingStopsAtTheEdgesWithoutResizing() {

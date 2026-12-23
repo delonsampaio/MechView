@@ -92,8 +92,9 @@ struct EditFindingView: View {
         .fullScreenCover(item: $adjuster) { adjusting in
             SquareAdjusterView(
                 model: adjusting, onCancel: { adjuster = nil },
-                onDone: { Task { await model.apply(adjusting); adjuster = nil } })
+                onDone: { await model.apply(adjusting); adjuster = nil })
         }
+        .onChange(of: model.severity) { Task { await model.refreshPreview() } }
     }
 
     /// The photo and the mechanic's words, to check the text against.
@@ -103,7 +104,7 @@ struct EditFindingView: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             layout {
-                if let data = model.preview, let image = UIImage(data: data) {
+                if let image = model.previewImage {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(width: 90, height: 140)
                         .accessibilityLabel("Photo as it will look")

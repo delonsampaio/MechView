@@ -6,7 +6,9 @@ import UIKit
 struct SquareAdjusterView: View {
     let model: SquareAdjusterModel
     let onCancel: () -> Void
-    let onDone: () -> Void
+    let onDone: () async -> Void
+    /// Done is being carried out: no second tap, no late Cancel or pick.
+    @State private var isApplying = false
 
     /// How far from a corner a finger still grabs it.
     private static let reach: CGFloat = 22
@@ -19,7 +21,10 @@ struct SquareAdjusterView: View {
             HStack {
                 Button("Cancel", action: onCancel).accessibilityIdentifier("adjust.cancel")
                 Spacer()
-                Button("Done", action: onDone)
+                Button("Done") {
+                    isApplying = true
+                    Task { await onDone() }
+                }
                     .fontWeight(.semibold)
                     // Not while a frame is still being read: the square would go on the wrong one.
                     .disabled(model.isLoadingFrame)
@@ -28,9 +33,12 @@ struct SquareAdjusterView: View {
             .font(.body)
             .frame(minHeight: 44)
             .padding(.horizontal, 20)
+            // Above the photo, whose grab area reaches past its edges.
+            .zIndex(1)
 
             photo
                 .padding(.horizontal, 24)
+                .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let error = model.errorMessage {
@@ -50,15 +58,18 @@ struct SquareAdjusterView: View {
             .buttonStyle(.bordered)
             .controlSize(.large)
             .padding(.bottom, 8)
+            // Never place a square on a picture that isn't there.
+            .disabled(model.image == nil)
         }
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
+        .disabled(isApplying)
         .task { await model.load() }
     }
 
     @ViewBuilder
     private var photo: some View {
-        if let data = model.photo, let image = UIImage(data: data) {
+        if let image = model.image {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFit()
@@ -67,6 +78,10 @@ struct SquareAdjusterView: View {
                 .accessibilityElement()
                 .accessibilityLabel("Photo with its square")
                 .accessibilityIdentifier("adjust.photo")
+        } else if model.isPhotoMissing {
+            Text(model.times.isEmpty ? "This photo is unavailable." : "This photo is unavailable. Pick a frame below.")
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
         } else {
             ProgressView()
         }

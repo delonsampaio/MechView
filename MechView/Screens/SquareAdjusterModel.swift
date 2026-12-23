@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import MechViewKit
 import Observation
+import UIKit
 
 /// Reads stills of the original video for the adjuster.
 protocol FrameStripReading: Sendable {
@@ -9,17 +10,26 @@ protocol FrameStripReading: Sendable {
     func frame(original: URL, atSeconds seconds: Double) async throws -> Data
 }
 
-struct VideoFrameStrip: FrameStripReading {
+/// Keeps the video's extractor, so the strip doesn't open the file again for every cell.
+actor VideoFrameStrip: FrameStripReading {
     static let thumbnailEdge: CGFloat = 200
+    private var cached: FrameExtractor?
+
+    private func extractor(for original: URL) async throws -> FrameExtractor {
+        if let cached, cached.url == original { return cached }
+        let made = try await FrameExtractorFactory().extractor(for: original)
+        cached = made
+        return made
+    }
 
     func thumbnail(original: URL, atSeconds seconds: Double) async throws -> Data {
-        var extractor = try await FrameExtractorFactory().extractor(for: original)
+        var extractor = try await extractor(for: original)
         extractor.longEdgeLimit = Self.thumbnailEdge
         return try await extractor.jpegFrame(atSeconds: seconds)
     }
 
     func frame(original: URL, atSeconds seconds: Double) async throws -> Data {
-        try await FrameExtractorFactory().extractor(for: original).jpegFrame(atSeconds: seconds)
+        try await extractor(for: original).jpegFrame(atSeconds: seconds)
     }
 }
 
@@ -33,7 +43,13 @@ final class SquareAdjusterModel: Identifiable {
     let severity: Severity
     /// The square on screen; `nil` when there is none.
     private(set) var box: [Int]?
-    private(set) var photo: Data?
+    private(set) var photo: Data? {
+        didSet { image = photo.flatMap(UIImage.init(data:)) }
+    }
+    /// `photo` decoded once, not on every redraw of the screen.
+    private(set) var image: UIImage?
+    /// The stored frame can't be read; a frame picked from the video replaces it.
+    private(set) var isPhotoMissing = false
     /// The moments offered in the strip; empty without the original video.
     private(set) var times: [Double] = []
     private(set) var selectedTime: Double
@@ -42,9 +58,10 @@ final class SquareAdjusterModel: Identifiable {
     private(set) var errorMessage: String?
 
     private(set) var boxChanged = false
-    private(set) var frameChanged = false
+    var frameChanged: Bool { selectedTime != openingTime }
 
     @ObservationIgnored private let baseTime: Double
+    @ObservationIgnored private let openingTime: Double
     @ObservationIgnored private let openingBox: [Int]?
     @ObservationIgnored private let aiBox: [Int]?
     @ObservationIgnored private let pendingFrame: Data?
@@ -69,6 +86,7 @@ final class SquareAdjusterModel: Identifiable {
         box = openingBox
         self.baseTime = baseTime
         selectedTime = currentTime
+        openingTime = currentTime
         self.pendingFrame = pendingFrame
         self.photoURL = photoURL
         self.runID = runID
@@ -79,6 +97,7 @@ final class SquareAdjusterModel: Identifiable {
     func load() async {
         guard photo == nil else { return }
         photo = pendingFrame ?? photoURL.flatMap { try? Data(contentsOf: $0) }
+        isPhotoMissing = photo == nil
         // The AI's square opens as it is drawn on the report, with its added room.
         if let aiBox, !boxChanged { box = Self.asDrawn(aiBox, on: photo) }
         guard let state = try? await store.state(for: runID), let duration = state.durationSeconds else { return }
@@ -110,7 +129,7 @@ final class SquareAdjusterModel: Identifiable {
 
     /// The newest pick wins, however long an older read takes.
     func select(_ time: Double) async {
-        guard let original, time != selectedTime || isLoadingFrame else { return }
+        guard let original, time != selectedTime || isLoadingFrame || isPhotoMissing else { return }
         generation += 1
         let mine = generation
         isLoadingFrame = true
@@ -120,7 +139,7 @@ final class SquareAdjusterModel: Identifiable {
             guard mine == generation else { return }
             photo = data
             selectedTime = time
-            frameChanged = true
+            isPhotoMissing = false
         } catch {
             guard mine == generation else { return }
             errorMessage = "Couldn't read that frame. Try another one."

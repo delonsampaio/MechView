@@ -12,8 +12,10 @@ public enum SquareGeometry {
     /// The square offered when a finding has none: the middle quarter of the photo.
     public static let newSquare = [375, 375, 625, 625]
 
-    /// The nearest corner within `reach` points, else the body, else nothing.
+    /// The middle of the square moves it, so a tiny one can still be moved; else the nearest corner
+    /// within `reach` points, else the body, else nothing.
     public static func handle(at point: CGPoint, square: CGRect, reach: CGFloat) -> SquareHandle? {
+        if square.insetBy(dx: square.width / 4, dy: square.height / 4).contains(point) { return .move }
         let corners: [(SquareHandle, CGPoint)] = [
             (.topLeft, CGPoint(x: square.minX, y: square.minY)),
             (.topRight, CGPoint(x: square.maxX, y: square.minY)),

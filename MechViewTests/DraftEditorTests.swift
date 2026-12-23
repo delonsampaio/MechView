@@ -457,4 +457,40 @@ struct DraftEditorTests {
         await model.select(7)
         #expect(model.selectedTime == 5 && model.photo == before && model.errorMessage != nil)
     }
+
+    @Test func aMissingStoredFrameSaysSoAndAPickRepairsIt() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let edit = try editor(rig)
+        try FileManager.default.removeItem(at: rig.store.url(for: .frame(1, "f1"), run: rig.run))
+        let model = try await adjuster(edit)
+        #expect(model.isPhotoMissing && model.photo == nil && !model.times.isEmpty)
+        await model.select(7)
+        #expect(!model.isPhotoMissing && model.photo == Data("frame7.0".utf8))
+    }
+
+    @Test func goingBackToTheStartingFrameIsNotAChange() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let edit = try editor(rig)
+        let model = try await adjuster(edit)
+        await model.select(7)
+        await model.select(5)
+        #expect(!model.frameChanged)
+        await edit.apply(model)
+        #expect(edit.frame == nil && !edit.isDirty)
+    }
+
+    @Test func thePreviewFollowsALaterColourChange() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        let edit = try editor(rig)
+        let model = try await adjuster(edit)
+        model.setBox([10, 20, 300, 400])
+        await edit.apply(model)
+        #expect(edit.preview == Data("raw|red".utf8))
+        edit.severity = .green
+        await edit.refreshPreview()
+        #expect(edit.preview == Data("raw|green".utf8))
+    }
 }
