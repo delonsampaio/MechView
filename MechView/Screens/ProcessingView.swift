@@ -29,6 +29,8 @@ struct ProcessingView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // At the bottom, where a thumb reaches.
+        .safeAreaInset(edge: .bottom) { recoveryButtons }
         .navigationTitle("Inspection")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.observe() }
@@ -59,42 +61,51 @@ struct ProcessingView: View {
     }
 
     private func failureCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // With a report on hand the header already says so; the body is the one next step (the run's own
-            // failure text, with its technical detail, stays in the Playground).
-            Text(model.isPartial ? model.partialMessage : message)
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                Task { await model.retry() }
-            } label: {
-                Label("Try again", systemImage: "arrow.clockwise")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("processing.retry")
+        // With a report on hand the header already says so; the body is the one next step (the run's own
+        // failure text, with its technical detail, stays in the Playground).
+        Text(model.isPartial ? model.partialMessage : message)
+            .font(.body)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
-            if model.canOpenReport {
-                Button {
-                    onOpenReport(model.runID)
-                } label: {
-                    Label("Open report", systemImage: "doc.text")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+    /// Reading a report that exists matters more than trying again.
+    @ViewBuilder
+    private var recoveryButtons: some View {
+        if model.failureMessage != nil {
+            VStack(spacing: 10) {
+                if model.canOpenReport {
+                    Button { onOpenReport(model.runID) } label: { buttonLabel("Open report", "doc.text") }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("processing.openReport")
+                    retryButton.buttonStyle(.bordered)
+                } else {
+                    retryButton.buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("processing.openReport")
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(.bar)
         }
-        .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var retryButton: some View {
+        Button { Task { await model.retry() } } label: { buttonLabel("Try again", "arrow.clockwise") }
+            .accessibilityIdentifier("processing.retry")
+    }
+
+    private func buttonLabel(_ title: String, _ image: String) -> some View {
+        Label(title, systemImage: image).font(.headline).frame(maxWidth: .infinity, minHeight: 40)
     }
 
     private var stepList: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(model.steps) { step in
                 HStack(spacing: 12) {
-                    Image(systemName: icon(for: step.status))
-                        .foregroundStyle(tint(for: step.status))
+                    Image(systemName: warns(step.status) ? "exclamationmark.circle.fill" : icon(for: step.status))
+                        .foregroundStyle(warns(step.status) ? Severity.yellow.color : tint(for: step.status))
                         .frame(width: 24)
                         .accessibilityHidden(true)
                     Text(step.title)
@@ -106,6 +117,8 @@ struct ProcessingView: View {
             }
         }
     }
+
+    private func warns(_ status: ProgressStep.Status) -> Bool { status == .failed && model.isPartial }
 
     private func icon(for status: ProgressStep.Status) -> String {
         switch status {

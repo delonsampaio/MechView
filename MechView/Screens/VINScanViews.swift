@@ -21,7 +21,7 @@ struct VINScanSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            menu
+            scanButtons
             cameraMessage
             status
             candidatesList
@@ -48,39 +48,39 @@ struct VINScanSection: View {
         }
     }
 
-    // MARK: Menu
+    // MARK: Buttons
 
-    private var menu: some View {
-        Menu {
+    /// One tap each, no menu to open first.
+    private var scanButtons: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(spacing: 10) {
             if scan.cameraAccess == .available || scan.cameraAccess == .notDetermined {
-                Button {
-                    takePhoto()
-                } label: {
-                    Label("Take a photo", systemImage: "camera")
+                scanButton("Take photo", "camera", id: "vehicle.scanTakePhoto") { takePhoto() }
+            }
+            layout {
+                scanButton("Choose photo", "photo.on.rectangle", id: "vehicle.scanChoosePhoto") {
+                    showsPhotoPicker = true
                 }
-                .accessibilityIdentifier("vehicle.scanTakePhoto")
-            }
-            Button {
-                showsPhotoPicker = true
-            } label: {
-                Label("Choose a photo", systemImage: "photo.on.rectangle")
-            }
-            .accessibilityIdentifier("vehicle.scanChoosePhoto")
-            if scan.canFindInVideo {
-                Button {
-                    Task { await scan.findInVideo() }
-                } label: {
-                    Label("Find VIN in video", systemImage: "film")
+                if scan.canFindInVideo {
+                    scanButton("Find in video", "film", id: "vehicle.scanFindInVideo") {
+                        Task { await scan.findInVideo() }
+                    }
                 }
-                .accessibilityIdentifier("vehicle.scanFindInVideo")
             }
-        } label: {
-            Label("Scan VIN", systemImage: "camera.viewfinder")
-                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .disabled(scan.isBusy)
+    }
+
+    private func scanButton(
+        _ title: String, _ image: String, id: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: image).frame(maxWidth: .infinity, minHeight: 40)
         }
         .buttonStyle(.bordered)
-        .disabled(scan.isBusy)
-        .accessibilityIdentifier("vehicle.scanMenu")
+        .accessibilityIdentifier(id)
     }
 
     /// Asks for the permission when needed, and presents the camera only when it exists and was allowed.
@@ -92,7 +92,7 @@ struct VINScanSection: View {
         }
     }
 
-    /// A `Menu` cannot host a link, so a refused camera is explained in a row under it.
+    /// A refused camera is explained in a row under the buttons.
     @ViewBuilder
     private var cameraMessage: some View {
         if scan.cameraAccess == .denied || scan.cameraAccess == .restricted {
@@ -201,7 +201,7 @@ struct VINCandidateRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     static let verifyBadgeText = "Verify characters"
-    static let mismatchBadgeText = "Checksum doesn't match: confirm manually"
+    static let mismatchBadgeText = "VIN looks mistyped \u{2014} check against the car"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -229,6 +229,9 @@ struct VINCandidateRow: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // The whole card picks the VIN, warnings and edges included.
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vehicle.scanCandidate")
     }

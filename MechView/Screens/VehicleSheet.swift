@@ -146,6 +146,8 @@ struct VehicleSheet: View {
     /// The VIN last picked from the scan, so setting the field to it does not count as an edit.
     @State private var pickedVIN: String?
     @FocusState private var vinFocused: Bool
+    /// Half height while there is only a VIN to enter, so the controls sit within thumb reach.
+    @State private var detent = PresentationDetent.medium
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Starts a vehicle action and puts the keyboard away so the results are not covered.
@@ -186,6 +188,9 @@ struct VehicleSheet: View {
             // A solid bar: the bright Look up button scrolls under it otherwise and bleeds through the blur.
             .toolbarBackground(.background, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .onChange(of: wantsRoom, initial: true) { _, wants in
+                if wants { detent = .large }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDone)
@@ -193,6 +198,14 @@ struct VehicleSheet: View {
                 }
             }
         }
+        .presentationDetents([.medium, .large], selection: $detent)
+        // Solid at half height too, so the report doesn't show through the fields.
+        .presentationBackground(Color(.systemBackground))
+    }
+
+    /// Vehicle details or VINs to choose from don't fit in half a screen, nor does very large text.
+    private var wantsRoom: Bool {
+        vehicle.record?.vehicle != nil || scan?.candidates.isEmpty == false || typeSize.isAccessibilitySize
     }
 
     // MARK: VIN entry
@@ -280,7 +293,8 @@ struct VehicleSheet: View {
                 Button {
                     start { await vehicle.lookUp() }
                 } label: {
-                    Text(vehicle.vinCheck == .valid ? "Look up" : "Save VIN only")
+                    // "Save VIN only" just for something typed that can't be looked up as it stands.
+                    Text(vehicle.vinText.isEmpty || vehicle.vinCheck == .valid ? "Look up vehicle" : "Save VIN only")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)

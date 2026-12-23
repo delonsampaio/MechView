@@ -33,26 +33,15 @@ struct PhotoViewer: View {
                 .padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 .accessibilityIdentifier("viewer.counter")
-            HStack {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .accessibilityLabel("Close photo")
-                .accessibilityIdentifier("viewer.close")
-                Spacer()
-            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
     }
 
-    @ViewBuilder
+    /// Everything to tap is down here, where a thumb reaches.
     private var bottomBar: some View {
-        if let card = model.current {
-            HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            if let card = model.current {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(card.component)
                         .font(.headline)
@@ -62,19 +51,29 @@ struct PhotoViewer: View {
                 }
                 Spacer(minLength: 8)
                 if model.canToggleArrow(card) {
-                    Button("Arrow: \(model.arrowOn ? "On" : "Off")") { model.arrowOn.toggle() }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
-                        .accessibilityLabel("Arrow")
-                        .accessibilityValue(model.arrowOn ? "On" : "Off")
-                        .accessibilityIdentifier("viewer.arrow")
+                    Button { model.arrowOn.toggle() } label: {
+                        Text(model.arrowOn ? "Hide arrow" : "Show arrow").frame(minHeight: 36)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .accessibilityIdentifier("viewer.arrow")
                 }
+            } else {
+                Spacer()
             }
-            .foregroundStyle(.white)
-            .padding(14)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .padding(.horizontal, 16)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 48, height: 48)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Close photo")
+            .accessibilityIdentifier("viewer.close")
         }
+        .foregroundStyle(.white)
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 16)
     }
 }
 

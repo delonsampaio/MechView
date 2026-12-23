@@ -188,6 +188,9 @@ final class UITests: XCTestCase {
         XCTAssertTrue(app.buttons["processing.retry"].isHittable, "Try again must be tappable")
         let openReport = app.buttons["processing.openReport"]
         XCTAssertTrue(openReport.exists, "The partial report can still be opened")
+        XCTAssertLessThan(
+            openReport.frame.minY, app.buttons["processing.retry"].frame.minY, "Reading the report comes first")
+        XCTAssertGreaterThan(openReport.frame.minY, app.frame.midY, "Within thumb reach")
         capture("partial")
 
         openReport.tap()
@@ -234,7 +237,7 @@ final class UITests: XCTestCase {
 
         let lookUp = app.buttons["vehicle.lookUp"]
         XCTAssertTrue(lookUp.waitForExistence(timeout: 5))
-        XCTAssertEqual(lookUp.label, "Look up", "A full valid VIN uses the normal look-up")
+        XCTAssertEqual(lookUp.label, "Look up vehicle", "A full valid VIN uses the normal look-up")
         lookUp.tap()
 
         let card = app.descendants(matching: .any).matching(identifier: "vehicle.card").firstMatch
@@ -394,18 +397,10 @@ final class UITests: XCTestCase {
         let app = launch(fixture: "vin-scan-ready")
         openFirstRun(in: app)
         openVehicleSheet(in: app)
-        let menu = app.descendants(matching: .any)["vehicle.scanMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        XCTAssertTrue(
-            scanItem("vehicle.scanChoosePhoto", label: "Choose a photo", in: app).waitForExistence(timeout: 5),
-            "Choose a photo is offered")
-        XCTAssertTrue(
-            scanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app).exists, "Find VIN in video is offered")
-        XCTAssertFalse(
-            scanItem("vehicle.scanTakePhoto", label: "Take a photo", in: app).exists,
-            "Take a photo is hidden when there is no camera")
-        capture("scan-menu")
+        XCTAssertTrue(app.buttons["vehicle.scanChoosePhoto"].waitForExistence(timeout: 10), "Choose photo is offered")
+        XCTAssertTrue(app.buttons["vehicle.scanFindInVideo"].waitForExistence(timeout: 5), "Find in video is offered")
+        XCTAssertFalse(app.buttons["vehicle.scanTakePhoto"].exists, "Take photo is hidden when there is no camera")
+        capture("scan-buttons")
     }
 
     func testEmptyScanShowsTheMessage() {
@@ -465,10 +460,12 @@ final class UITests: XCTestCase {
         XCTAssertTrue(counter.waitForExistence(timeout: 10), "The viewer should open")
         XCTAssertTrue(counter.label.hasPrefix("1 of "), counter.label)
         let arrow = app.buttons.matching(identifier: "viewer.arrow").firstMatch
-        XCTAssertEqual(arrow.value as? String, "On")
+        XCTAssertEqual(arrow.label, "Hide arrow")
+        XCTAssertGreaterThan(
+            app.buttons["viewer.close"].frame.midY, app.frame.midY, "Close is at the bottom")
         capture("viewer-arrow-on")
         arrow.tap()
-        XCTAssertEqual(arrow.value as? String, "Off")
+        XCTAssertEqual(arrow.label, "Show arrow")
         capture("viewer-arrow-off")
 
         app.swipeLeft()
@@ -609,20 +606,10 @@ final class UITests: XCTestCase {
         XCTAssertTrue(app.textFields["vehicle.vinField"].waitForExistence(timeout: 10), "The vehicle sheet opens")
     }
 
-    /// A menu item, by identifier or by its title: iOS menu items do not always surface their accessibility
-    /// identifiers, so the title is the fallback.
-    private func scanItem(_ id: String, label: String, in app: XCUIApplication) -> XCUIElement {
-        let byID = app.buttons[id]
-        return byID.exists ? byID : app.buttons[label]
-    }
-
     private func chooseScanItem(_ id: String, label: String, in app: XCUIApplication) {
-        let menu = app.descendants(matching: .any)["vehicle.scanMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10), "The sheet offers Scan VIN")
-        menu.tap()
-        let item = scanItem(id, label: label, in: app)
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(label) is in the menu")
-        item.tap()
+        let button = app.buttons[id]
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "The sheet offers \(label)")
+        button.tap()
     }
 
     private func openFirstRun(in app: XCUIApplication) {
