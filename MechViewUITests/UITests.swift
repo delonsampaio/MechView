@@ -393,6 +393,16 @@ final class UITests: XCTestCase {
         let open = app.buttons["report.addVehicle"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         XCTAssertEqual(open.label, "View or edit vehicle", "The VIN was saved without another tap")
+
+        // Found again once it is on the report: nothing left to check or confirm.
+        open.tap()
+        chooseScanItem("vehicle.scanFindInVideo", label: "Find VIN in video", in: app)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["vehicle.scanSaved"].waitForExistence(timeout: 10),
+            "The saved VIN says it is already on the report")
+        XCTAssertFalse(app.buttons["vehicle.scanConfirm"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["vehicle.scanVerifyBadge"].exists)
+        capture("scan-already-saved")
     }
 
     func testNoCameraOptionInSimulator() {

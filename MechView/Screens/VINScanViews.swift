@@ -12,6 +12,8 @@ struct VINScanSection: View {
     let onPick: (String) -> Void
     /// The mechanic checked a doubtful VIN against the car: fill the field and look it up.
     let onConfirm: (String) -> Void
+    /// The VIN already looked up for this report: reading it again leaves nothing to check.
+    var lookedUpVIN: String?
 
     @State private var showsCamera = false
     @State private var showsPhotoPicker = false
@@ -178,7 +180,9 @@ struct VINScanSection: View {
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 ForEach(scan.candidates) { candidate in
-                    VINCandidateRow(candidate: candidate) { choose(candidate) }
+                    VINCandidateRow(candidate: candidate, isOnReport: candidate.vin == lookedUpVIN) {
+                        choose(candidate)
+                    }
                 }
             }
         }
@@ -186,6 +190,7 @@ struct VINScanSection: View {
 
     /// Fills the field and clears the list, keeping the verify note the pick set.
     private func choose(_ candidate: VINCandidate) {
+        if candidate.vin == lookedUpVIN { return scan.reset() }
         let vin = scan.pick(candidate)
         // The row already asked for the check, so no second note. A failed check digit is never
         // looked up from here.
@@ -203,11 +208,18 @@ struct VINScanSection: View {
 /// group per row; the button inside is at least 44 pt tall.
 struct VINCandidateRow: View {
     let candidate: VINCandidate
+    var isOnReport = false
     let onTap: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var hint: String {
+        if isOnReport { return "Closes the list" }
+        return candidate.needsVerification ? "Looks this VIN up" : "Puts this VIN in the field"
+    }
+
     static let verifyBadgeText = "Check against the car"
-    static let confirmText = "It matches: look it up"
+    static let confirmText = "Yes, it\u{2019}s correct"
+    static let onReportText = "Already on this report"
     static let mismatchBadgeText = "VIN looks mistyped \u{2014} check against the car"
 
     var body: some View {
@@ -225,14 +237,21 @@ struct VINCandidateRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("VIN \(Self.spelled(candidate.vin)), \(Self.sourceText(for: candidate))")
-            .accessibilityHint(candidate.needsVerification ? "Looks this VIN up" : "Puts this VIN in the field")
-            if candidate.needsVerification {
+            .accessibilityHint(hint)
+            if isOnReport {
+                Label(Self.onReportText, systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("vehicle.scanSaved")
+            }
+            if candidate.needsVerification, !isOnReport {
                 badge(Self.verifyBadgeText)
             }
-            if candidate.checksumMismatch {
+            if candidate.checksumMismatch, !isOnReport {
                 badge(Self.mismatchBadgeText)
             }
-            if candidate.needsVerification {
+            if candidate.needsVerification, !isOnReport {
                 Button(action: onTap) {
                     Text(Self.confirmText).font(.headline).frame(maxWidth: .infinity, minHeight: 40)
                 }

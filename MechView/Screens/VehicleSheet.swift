@@ -223,7 +223,8 @@ struct VehicleSheet: View {
                     pickedVIN = vin
                     onPick(vin)
                     start { await vehicle.lookUp() }
-                })
+                },
+                lookedUpVIN: vehicle.record?.vehicle == nil ? nil : vehicle.savedVIN)
         }
     }
 
