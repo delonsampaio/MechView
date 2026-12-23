@@ -9,6 +9,7 @@ struct BayCameraView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var asksToDiscard = false
+    @State private var asksToDelete = false
 
     var body: some View {
         ZStack {
@@ -16,6 +17,10 @@ struct BayCameraView: View {
             if let camera = model.recorder as? CaptureBayRecorder, showsPicture {
                 CameraPreview(recorder: camera).ignoresSafeArea()
             }
+            // Keeps the clock and the timer readable over a bright bay.
+            LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             content
         }
         .preferredColorScheme(.dark)
@@ -49,6 +54,10 @@ struct BayCameraView: View {
                 model.discard()
                 onClose()
             }
+            Button("Keep it", role: .cancel) {}
+        }
+        .confirmationDialog("Delete this recording?", isPresented: $asksToDelete, titleVisibility: .visible) {
+            Button("Delete recording", role: .destructive) { Task { await model.deleteRecovered() } }
             Button("Keep it", role: .cancel) {}
         }
         .onDisappear { Task { await model.close() } }
@@ -88,18 +97,13 @@ struct BayCameraView: View {
     private var topBar: some View {
         ZStack {
             if showsPicture {
-                HStack(spacing: 8) {
-                    if model.state == .recording {
-                        Circle().fill(.red).frame(width: 12, height: 12).accessibilityHidden(true)
-                    }
-                    Text(timerText)
-                        .font(.title3.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(model.isLong ? Color.orange : Color.white)
-                        .accessibilityIdentifier("camera.timer")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.black.opacity(0.55), in: Capsule())
+                Text(timerText)
+                    .font(.title2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(timerInk)
+                    .accessibilityIdentifier("camera.timer")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(timerFill, in: Capsule())
             }
             HStack {
                 if model.canClose {
@@ -109,7 +113,7 @@ struct BayCameraView: View {
                         Image(systemName: "xmark")
                             .font(.title2.weight(.semibold))
                             .frame(width: 56, height: 56)
-                            .background(.black.opacity(0.55), in: Circle())
+                            .modifier(Backing(shape: Circle()))
                     }
                     .accessibilityLabel("Close camera")
                     .accessibilityIdentifier("camera.close")
@@ -127,15 +131,52 @@ struct BayCameraView: View {
         return paused + time + (model.isLong ? "  Long video" : "")
     }
 
+    /// Red while recording, amber while paused: readable at arm's length.
+    private var timerFill: Color {
+        switch model.state {
+        case .recording: .red
+        case .paused: .orange
+        default: .black.opacity(0.65)
+        }
+    }
+
+    private var timerInk: Color {
+        if model.state == .paused { return .black }
+        return model.isLong && model.state != .recording ? .orange : .white
+    }
+
+    /// Thick segments that move only in colour while recording, gray otherwise.
+    private var meter: some View {
+        let count = 16
+        let lit = Int((model.level * Double(count)).rounded())
+        return HStack(spacing: 8) {
+            Image(systemName: "mic.fill")
+            HStack(spacing: 3) {
+                ForEach(0..<count, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(index < lit ? segmentColor(index, of: count) : Color.white.opacity(0.2))
+                        .frame(height: 16)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Microphone level")
+        .accessibilityValue("\(Int(model.level * 100)) percent")
+        .accessibilityIdentifier("camera.meter")
+    }
+
+    private func segmentColor(_ index: Int, of count: Int) -> Color {
+        guard model.state == .recording else { return .gray }
+        return index < count * 3 / 4 ? .green : .orange
+    }
+
     private var controls: some View {
         VStack(spacing: 14) {
             messageText
-            HStack(spacing: 8) {
-                Image(systemName: "mic.fill").accessibilityHidden(true)
-                ProgressView(value: model.level)
-                    .tint(.green)
-                    .accessibilityLabel("Microphone level")
-                    .accessibilityIdentifier("camera.meter")
+            meter
+            // Done has its own row, so a double tap on Pause lands on Resume, not on it.
+            if model.state == .paused {
+                bigButton("Done", "checkmark", .blue, id: "camera.done") { await model.done() }
             }
             HStack(spacing: 12) {
                 if model.torchAvailable {
@@ -144,25 +185,25 @@ struct BayCameraView: View {
                     } label: {
                         Image(systemName: model.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
                             .font(.title2)
+                            .foregroundStyle(model.torchOn ? Color.black : Color.white)
                             .frame(width: 64, height: 64)
-                            .background(model.torchOn ? Color.yellow.opacity(0.85) : Color.white.opacity(0.2), in: Circle())
+                            .background(model.torchOn ? Color.yellow : Color(white: 0.22), in: Circle())
                     }
                     .accessibilityLabel(model.torchOn ? "Turn flashlight off" : "Turn flashlight on")
                     .accessibilityIdentifier("camera.torch")
                 }
                 switch model.state {
                 case .recording:
-                    bigButton("Pause", "pause.fill", .white.opacity(0.2), id: "camera.pause") { await model.pause() }
+                    bigButton("Pause", "pause.fill", Color(white: 0.22), id: "camera.pause") { await model.pause() }
                 case .paused:
                     bigButton("Resume", "record.circle", .red, id: "camera.resume") { await model.resume() }
-                    bigButton("Done", "checkmark", .blue, id: "camera.done") { await model.done() }
                 default:
                     bigButton("Record", "record.circle", .red, id: "camera.record") { await model.record() }
                 }
             }
         }
         .padding(14)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .modifier(Backing(shape: RoundedRectangle(cornerRadius: 20, style: .continuous)))
     }
 
     private func bigButton(
@@ -193,10 +234,38 @@ struct BayCameraView: View {
     private var recoverPanel: some View {
         VStack(spacing: 14) {
             Text("Unfinished recording").font(.title3.weight(.semibold))
+            if let info = recordingInfo {
+                Text(info)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("camera.recordingInfo")
+            }
             messageText
             bigButton("Analyze it", "checkmark", .blue, id: "camera.analyze") { await model.analyzeRecovered() }
-            bigButton("Delete it", "trash", .red, id: "camera.delete") { await model.deleteRecovered() }
+            Button {
+                asksToDelete = true
+            } label: {
+                Label("Delete it", systemImage: "trash")
+                    .foregroundStyle(.red)
+                    .frame(minWidth: 120, minHeight: 56)
+                    .contentShape(Rectangle())
+            }
+            .padding(.top, 12)
+            .accessibilityIdentifier("camera.delete")
         }
+    }
+
+    /// "1:42 · Today at 5:40 PM": how long it is and when it was filmed.
+    private var recordingInfo: String? {
+        let length = model.recordedSeconds.map { String(format: "%d:%02d", Int($0) / 60, Int($0) % 60) }
+        let when = model.recordedAt.map { date -> String in
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            formatter.doesRelativeDateFormatting = true
+            return formatter.string(from: date)
+        }
+        let parts = [length, when].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
     private func blockedPanel(_ why: String) -> some View {
@@ -209,5 +278,17 @@ struct BayCameraView: View {
                 Link("Open Settings", destination: url).frame(minHeight: 56)
             }
         }
+    }
+}
+
+/// A dark blur with a faint edge, so controls stay readable over a bright picture.
+private struct Backing<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .background(.black.opacity(0.35), in: shape)
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.stroke(.white.opacity(0.2), lineWidth: 1))
     }
 }

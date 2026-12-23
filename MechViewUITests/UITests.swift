@@ -693,10 +693,15 @@ final class UITests: XCTestCase {
         XCTAssertFalse(app.buttons["camera.close"].exists, "Nor discard it")
         XCTAssertGreaterThanOrEqual(pause.frame.height, 56)
         capture("camera-recording")
+        let pauseFrame = pause.frame
         pause.tap()
 
         XCTAssertTrue(app.buttons["camera.done"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["camera.resume"].exists)
+        let resume = app.buttons["camera.resume"]
+        XCTAssertTrue(resume.exists)
+        XCTAssertLessThan(app.buttons["camera.done"].frame.maxY, resume.frame.minY, "Done is on its own row above")
+        XCTAssertEqual(resume.frame.midY, pauseFrame.midY, accuracy: 4, "A second tap lands on Resume")
+        XCTAssertTrue(resume.frame.contains(CGPoint(x: pauseFrame.midX, y: pauseFrame.midY)))
         capture("camera-paused")
         app.buttons["camera.close"].tap()
         let discard = app.buttons["Discard"]
@@ -713,7 +718,12 @@ final class UITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.buttons["camera.analyze"].waitForExistence(timeout: 10))
         capture("camera-recover")
+        XCTAssertTrue(app.staticTexts["camera.recordingInfo"].exists, "Says which recording this is")
         app.buttons["camera.delete"].tap()
+        let confirm = app.buttons["Delete recording"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Deleting asks first")
+        XCTAssertFalse(app.buttons["camera.record"].exists)
+        confirm.tap()
         XCTAssertTrue(app.buttons["camera.record"].waitForExistence(timeout: 5), "Ready for a new one")
         app.buttons["camera.close"].tap()
         XCTAssertFalse(app.buttons["home.pendingRecording"].waitForExistence(timeout: 2))

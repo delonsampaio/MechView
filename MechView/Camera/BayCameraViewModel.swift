@@ -29,6 +29,9 @@ final class BayCameraViewModel: Identifiable {
     /// Recorded time only, pauses left out.
     private(set) var elapsed = 0.0
     var isLong: Bool { elapsed >= Self.longSeconds }
+    /// About a leftover recording, so the mechanic knows which car it was.
+    private(set) var recordedAt: Date?
+    private(set) var recordedSeconds: Double?
 
     let recorder: any BayRecorder
     private let store: PendingRecordingStore
@@ -79,9 +82,17 @@ final class BayCameraViewModel: Identifiable {
         idleTimer.setDisabled(true)
         if store.hasRecording {
             state = .recover
+            await describeLeftover()
         } else {
             await startCamera()
         }
+    }
+
+    private func describeLeftover() async {
+        recordedAt = store.startedAt
+        var total = 0.0
+        for segment in store.segments { total += (try? await duration(segment)) ?? 0 }
+        recordedSeconds = total > 0 ? total : nil
     }
 
     /// Leaving the screen. Whatever was filmed stays on disk.

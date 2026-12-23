@@ -228,4 +228,15 @@ struct BayCameraViewModelTests {
         await rig.model.close()
         #expect(rig.idle.disabled)
     }
+
+    @Test func aLeftoverSaysWhenItWasFilmedAndHowLongItIs() async throws {
+        let rig = Rig()
+        let filmed = Date(timeIntervalSince1970: 5_000)
+        try Data([1]).write(to: try rig.store.newSegmentURL(now: filmed))
+        try Data([1]).write(to: try rig.store.newSegmentURL(now: filmed + 60))
+        rig.seconds = 40
+        await rig.model.open()
+        #expect(rig.model.recordedAt == filmed)
+        #expect(rig.model.recordedSeconds == 80)
+    }
 }
