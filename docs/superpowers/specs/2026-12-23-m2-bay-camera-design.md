@@ -1,6 +1,6 @@
 # M2: Bay camera (record the walkaround inside MechView)
 
-Status: awaiting Gemini review and owner approval. No app code yet.
+Status: Gemini review folded in; awaiting owner approval. No app code yet.
 
 ## Intent
 The mechanic records the walkaround inside MechView, on a screen built for a noisy, dim shop bay, and it goes
@@ -10,7 +10,7 @@ straight into analysis. The camera only captures; the mechanic stays the expert 
 - Flashlight toggle, pause and resume, live microphone level meter (ROADMAP, M2).
 - Large one-handed controls, usable with dirty hands.
 - Footage already filmed survives a phone call, screen lock, backgrounding, an app kill or a rejected import.
-- Picking an existing video stays available.
+- - Picking an existing video stays available.
 
 ## Non-goals
 No live AI, live transcription, overlays on the video, photo mode, front camera, zoom controls, filters,
@@ -26,20 +26,23 @@ saving to the Photos library, trimming or a playback/review screen.
 ## Screen
 ```
 ┌──────────────────────────┐
-│ ✕        ● 0:42      🔦  │
+│          ● 0:42          │
 │                          │
 │       camera view        │
 │                          │
 │ Mic ▮▮▮▮▮▯▯▯             │
-│   [ Pause ]   [ Done ]   │
+│   🔦       [ Pause ]     │
 └──────────────────────────┘
 ```
 - **Home:** the main bottom button becomes **Record inspection**; **Choose video** sits under it. Where there
-  is no camera (simulator), only **Choose video** shows.
-- Full screen. Ready state has one large **Record** button. Recording shows **Pause** and **Done**; paused
-  shows **Resume** and **Done**, with "Paused" in words.
+  is no camera (simulator), only **Choose video** shows. Record follows the same enable rule as import
+  (`canImport`).
+- Full screen. Flashlight and the main buttons sit in the bottom thumb zone, at least 56 pt.
+  Ready shows **Record** and ✕. Recording shows only **Pause** (and the flashlight). Paused shows **Resume**,
+  **Done** and ✕, with "Paused" in words. So a gloved mis-tap cannot end or discard a recording.
+- A short haptic marks record, pause and resume.
 - Timer counts recorded time only. At 3:00 it turns orange and says "Long video" (no hard stop).
-- **Done** ends the recording and goes straight to the Processing screen.
+- **Done** joins the recording and goes straight to the Processing screen.
 - **✕** closes at once if nothing was filmed; otherwise asks "Discard this recording?".
 - Flashlight is off by default; the button is hidden when the camera has no torch.
 - The meter moves in the ready state too, so the mic can be checked before recording. No audio level warning
@@ -48,21 +51,32 @@ saving to the Photos library, trimming or a playback/review screen.
 
 ## Capture
 - Back camera, virtual multi-lens device where present (close-ups switch lens by themselves), opened at the
-  1x zoom factor, not the ultra-wide. 1080p, 30 fps, HEVC, system-default microphone processing.
+  1x zoom factor (from `displayVideoZoomFactorMultiplier`; raw 1.0 is the ultra-wide on such devices). 1080p, 30 fps, HEVC, system-default microphone processing.
 - The video rotation is taken from `AVCaptureDevice.RotationCoordinator` when Record is first tapped and
   kept for the whole recording, so all stretches join. The preview keeps following the phone.
 - **Pause and resume by segments:** each stretch is its own movie file (`AVCaptureMovieFileOutput`, default
-  movie fragments). Pause ends the file; Resume starts the next. Done joins them with `AVMutableComposition`
-  and a passthrough export (no re-encode). One segment is used as it is.
+  movie fragment interval of 1 s). Pause ends the file; Resume starts the next. Done joins them with
+  `AVMutableComposition` and a passthrough export (no re-encode). The join copies the source `preferredTransform`
+  (otherwise portrait comes out sideways) and appends each segment at one shared cursor, trimmed to the shorter of
+  its audio and video, so sound does not drift. One segment is used as it is.
+- A finished-with-error segment is kept when `AVErrorRecordingSuccessfullyFinishedKey` says it is usable.
+- Torch changes use `lockForConfiguration()` and check `isTorchAvailable` (the phone can disable it when hot);
+  the button follows the device's real state.
+- The meter polls `averagePowerLevel` on the movie output's audio channel. No `AVCaptureAudioDataOutput`.
 
 ## Not losing footage
-- Segments are written to `Application Support/PendingRecording/`, with a small manifest.
+- Segments are written to `Application Support/PendingRecording/` (excluded from iCloud backup). The manifest
+  records each segment **before** it starts, and the time the recording began.
+- Finishing a segment on interruption, and the join on Done, run under a background task.
 - An interruption (call, Siri, lock, backgrounding, camera taken away) ends the current segment, keeps it, and
   leaves the screen paused. The flashlight comes back off.
 - On launch, or on opening the camera, a leftover recording is offered: **Analyze it** or **Delete it**.
-- Done hands the existing import a clone of the joined file (the import deletes what it is given). The pending
-  recording is deleted only after the run is created. If the import is rejected (no free space, unreadable) or
-  the long-video question is cancelled, the recording stays and is offered again.
+- Done hands the existing import a temporary clone of the joined file (the import deletes what it is given).
+  The pending recording is deleted only after the run is created. If the import is rejected (no free space,
+  unreadable), the recording stays and is offered again, with wording about the recording, not "pick another".
+- A recording is not asked the "long video" question: the timer already warned, and the camera covers the screen
+  where that question shows.
+- A recording under 1 s is discarded with a message, so it is not offered again and again.
 - A segment that cannot be read is skipped, and the mechanic is told part of the recording was lost.
 - Before recording, too little free space blocks Record with a message.
 
@@ -71,6 +85,9 @@ Camera and microphone are asked on first use. Add `NSMicrophoneUsageDescription`
 screen explains which and links to Settings; it never records silently, because the narration is the input.
 
 ## Code shape
+- The live preview is the one deliberate seam: a main-actor preview view is bound to the session, and the
+  `RotationCoordinator` runs on the main actor, sending only the angle to the session queue. Recording delegate
+  callbacks are `nonisolated`.
 - `BayRecorder` protocol (events: ready, recording, segment finished, interrupted, level) with an AVFoundation
   implementation that confines the capture session to its own queue. AVFoundation objects do not cross
   isolation boundaries; only values (URLs, levels, states) do.
