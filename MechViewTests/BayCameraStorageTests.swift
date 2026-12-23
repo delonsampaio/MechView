@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MechViewKit
 import Testing
 @testable import MechView
 
@@ -80,5 +81,44 @@ struct SegmentJoinerTests {
         let joined = try await SegmentJoiner.join([a, bad, b], to: output())
         #expect(joined.skipped == 1)
         await #expect(throws: (any Error).self) { try await SegmentJoiner.join([bad], to: self.output()) }
+    }
+}
+
+@MainActor
+struct ImportRecordingTests {
+    private func model(_ store: FileInspectionStore, seconds: Double, free: Int64 = .max) -> HomeViewModel {
+        HomeViewModel(
+            store: store, pipeline: FixturePipeline(store: store, fixture: .reportMixed),
+            configProvider: DefaultRunConfigProvider(), keyProblem: nil,
+            durationLoader: { _ in seconds }, freeBytes: { free })
+    }
+
+    private func recording() throws -> (URL, FileInspectionStore) {
+        let root = folder()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("joined.mov")
+        try Data(repeating: 7, count: 2_000).write(to: url)
+        return (url, FileInspectionStore(root: root.appendingPathComponent("Inspections")))
+    }
+
+    @Test func aLongRecordingStartsWithoutAskingAndTheFileStays() async throws {
+        let (url, store) = try recording()
+        let home = model(store, seconds: 600)
+        let outcome = await home.importRecording(url)
+        guard case .started = outcome else { Issue.record("\(outcome)"); return }
+        #expect(!home.pendingLongImport)
+        #expect(FileManager.default.fileExists(atPath: url.path), "The camera deletes it, not the import")
+        #expect(try await store.listRuns().count == 1)
+    }
+
+    @Test func aRefusedRecordingIsKept() async throws {
+        let (url, store) = try recording()
+        let home = model(store, seconds: 30, free: 10)
+        let outcome = await home.importRecording(url)
+        guard case .rejected(let message) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(message.contains("kept"))
+        #expect(home.errorMessage == nil, "The camera screen shows it")
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(try await store.listRuns().isEmpty)
     }
 }
