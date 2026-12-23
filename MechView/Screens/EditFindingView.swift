@@ -22,8 +22,8 @@ struct EditFindingView: View {
                         .focused($typing)
                         .accessibilityIdentifier("edit.component")
                 }
-                Section("Measured value") {
-                    TextField("None", text: $model.measuredValue)
+                Section("Measurement (optional)") {
+                    TextField("e.g. 2 mm, 4/32 in, 12.4 V", text: $model.measuredValue)
                         .focused($typing)
                         .accessibilityIdentifier("edit.measured")
                 }

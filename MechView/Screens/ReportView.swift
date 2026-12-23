@@ -305,20 +305,23 @@ private struct FindingCardView: View {
     }
 
     private var band: some View {
-        // Icon, component and severity in a row; stacked at accessibility sizes so nothing truncates.
+        // Icon, the text stacked, then Edit, all centred on each other; Edit drops below at accessibility sizes.
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
         return layout {
             Image(systemName: card.severity.systemImage)
+                .font(.title3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(card.component).font(.headline)
+                Text(card.severity.label).font(.caption.weight(.bold))
+                Text(card.component)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let measured = card.measuredValue {
                     Text("Measured: \(measured)").font(.subheadline)
                 }
             }
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-            Text(card.severity.label).font(.caption.weight(.bold))
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onEdit) {
                 Text("Edit")
                     .font(.subheadline.weight(.semibold))
