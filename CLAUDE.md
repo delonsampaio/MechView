@@ -35,7 +35,7 @@ Never write Swift or create the Xcode project before Gate 4. Commit only when th
 
 **Frame extraction (`AVAssetImageGenerator`):** `requestedTimeToleranceBefore = .zero`, `requestedTimeToleranceAfter = .zero`, `appliesPreferredTrackTransform = true`. Use async `image(at:)` / `images(for:)`, never deprecated `copyCGImage`. Accept decimal timestamps; Gemini samples ~1 FPS so expect ~1 s drift and clamp to the video duration.
 
-**`box_2d`:** Gemini returns integers 0–1000 as `[ymin, xmin, ymax, xmax]` (**y before x**). Never map onto a `GeometryReader` frame. Convert to pixels of the extracted image, and bake arrows onto the `CGImage` with `UIGraphicsImageRenderer`. Arrow tip stops just outside the box edge and points at it without covering the defect. Geometry is pure and tested in `MechViewKit`.
+**`box_2d`:** Gemini returns integers 0–1000 as `[ymin, xmin, ymax, xmax]` (**y before x**). Never map onto a `GeometryReader` frame. (Only exception, owner-approved 2026-12-22: the Draft Editor's square adjuster may read the fitted photo's on-screen size to convert touches into 0-1000 coordinates.) Convert to pixels of the extracted image, and bake arrows onto the `CGImage` with `UIGraphicsImageRenderer`. Arrow tip stops just outside the box edge and points at it without covering the defect. Geometry is pure and tested in `MechViewKit`.
 
 **Gemini media/API:**
 - Export with `AVAssetExportPreset1280x720` (not MediumQuality). Verify portrait orientation survives.

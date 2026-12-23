@@ -1,6 +1,6 @@
 # M2 Technician Draft Editor: design
 
-Status: draft, awaiting the owner's approval. Reviewed by Gemini (Carbon). Date: 2026-12-22.
+Status: approved by the owner 2026-12-22. Reviewed by Gemini (Carbon). Date: 2026-12-22.
 
 ## Intent
 The mechanic is the expert. Before a customer reads the report, the mechanic must be able to correct what the AI wrote and what it showed: wrong words, wrong colour, a finding that should not be there, a square in the wrong place, or a poorly chosen frame.
