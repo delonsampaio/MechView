@@ -34,7 +34,7 @@ Legend: [ ] todo · [x] done. Only Milestone 1 is in scope until the owner says 
 
 ## Milestone 2 (v1.0) — Simple public release for solo mechanics and small bays (NOT started)
 Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentProvider`, `DTCLookup`, `ReportRenderer` -> exporter, `InspectionStore`.
-- [ ] Purpose-built bay camera UI: flashlight toggle, pause/resume, live mic audio meter for noisy bays
+- [ ] Purpose-built bay camera UI: flashlight toggle, pause/resume, live mic audio meter for noisy bays (built on `m2-bay-camera`; iPhone check open)
 - [x] Draft Editor stage 1 (branch `m2-draft-editor`): edit part name, summary, severity and measured value; remove, restore, reset (design `docs/superpowers/specs/2026-12-22-m2-draft-editor-design.md`; phone check pending)
 - [ ] Draft Editor stage 2: move/resize/add/remove the square, pick a still within 5 s
 - [ ] Technician Draft Editor, rest: edit AI summaries, override Red/Yellow/Green severity, scrub ±2 s to pick a sharper still frame, manually drag/adjust arrows or add callouts, mute/trim the clip

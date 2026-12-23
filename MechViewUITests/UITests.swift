@@ -672,6 +672,53 @@ final class UITests: XCTestCase {
         (value as? String)?.replacingOccurrences(of: " ", with: "") ?? ""
     }
 
+    // MARK: Bay camera
+
+    func testRecordingOffersDoneOnlyOncePaused() {
+        let app = launch(fixture: "camera-ready")
+        let record = app.buttons["home.record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10), "Record inspection is the main button")
+        XCTAssertTrue(app.buttons["home.newInspection"].exists, "Choose video stays")
+        capture("home-record")
+        record.tap()
+        let start = app.buttons["camera.record"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["camera.close"].exists)
+        capture("camera-ready")
+        start.tap()
+
+        let pause = app.buttons["camera.pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["camera.done"].exists, "A mis-tap can't end a recording")
+        XCTAssertFalse(app.buttons["camera.close"].exists, "Nor discard it")
+        XCTAssertGreaterThanOrEqual(pause.frame.height, 56)
+        capture("camera-recording")
+        pause.tap()
+
+        XCTAssertTrue(app.buttons["camera.done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["camera.resume"].exists)
+        capture("camera-paused")
+        app.buttons["camera.close"].tap()
+        let discard = app.buttons["Discard"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "Closing asks first")
+        discard.tap()
+        XCTAssertTrue(app.buttons["home.record"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["home.pendingRecording"].exists)
+    }
+
+    func testALeftoverRecordingIsOfferedFromHome() {
+        let app = launch(fixture: "camera-leftover")
+        let row = app.buttons["home.pendingRecording"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["camera.analyze"].waitForExistence(timeout: 10))
+        capture("camera-recover")
+        app.buttons["camera.delete"].tap()
+        XCTAssertTrue(app.buttons["camera.record"].waitForExistence(timeout: 5), "Ready for a new one")
+        app.buttons["camera.close"].tap()
+        XCTAssertFalse(app.buttons["home.pendingRecording"].waitForExistence(timeout: 2))
+    }
+
     /// The VIN line on the car card (read out one character at a time).
     private func carVIN(in app: XCUIApplication, _ vin: String) -> XCUIElement {
         let spelled = "VIN " + vin.map(String.init).joined(separator: " ")

@@ -1,10 +1,11 @@
 import Foundation
 import MechViewKit
 import Observation
+import UIKit
 
 /// The camera screen's state: ready, recording, paused, then joined and handed to the import.
 @MainActor @Observable
-final class BayCameraViewModel {
+final class BayCameraViewModel: Identifiable {
     enum State: Equatable {
         case starting
         /// A recording from earlier was never analyzed.
@@ -140,6 +141,9 @@ final class BayCameraViewModel {
         if let began = stretchBegan { banked += now().timeIntervalSince(began) }
         stretchBegan = nil
         elapsed = banked
+        // A locked phone still gets to close the file.
+        let time = BackgroundTime()
+        defer { time.end() }
         let usable = await recorder.finishSegment()
         if !usable { message = "That last part couldn't be saved." }
         state = .paused
@@ -204,6 +208,8 @@ final class BayCameraViewModel {
         let wasRecovering = state == .recover
         state = .finishing
         message = nil
+        let time = BackgroundTime()
+        defer { time.end() }
         do {
             let joined = try await join(store.segments, store.joinedURL)
             if try await duration(joined.url) < 1 {
@@ -229,5 +235,21 @@ final class BayCameraViewModel {
                 ? "The recording couldn't be read. You can delete it."
                 : "The recording couldn't be prepared. It is kept; try again."
         }
+    }
+}
+
+/// Asks the system not to suspend the app in the middle of closing or joining a recording.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "bay-camera") { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
