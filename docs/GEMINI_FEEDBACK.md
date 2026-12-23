@@ -706,3 +706,6 @@ Reviewed [2026-12-19-m2-vin-capture.md](file:///Users/delonsampaio/Desktop/VSCod
 
 10. **[Q8] Persist a verification hint after picking Tier 3–4 candidates and share video-track bounds** — Plan Tasks 3, 5; [AppEnvironment.swift](file:///Users/delonsampaio/Desktop/VSCode%20Workspaces/MechView/MechView/App/AppEnvironment.swift#L61-L75).
     Nothing is over-built, but clearing candidates on tap hides `"Verify characters"` while `VIN.check == .valid`, risking a VIS swap entering `scope.vehicleId` (M2 history/PDF); keep a one-line warning until edited/looked up, and share `FrameExtractor`'s track-end helper for M2's Draft Editor scrubber.
+## Draft Editor design review (VS Code Gemini, Carbon, 2026-12-22)
+
+Adopted into the design: fail closed on unreadable edits or state; load report and revision together; counts recomputed after a retry; redraw on colour change, exact user squares, plain frame when removed; fresh image names with `edits.json` written last; versioned wrapper; square-edit enum; gesture and frame-strip guidance; editable measured value; unsaved-change and rerun guards; 5 s scrub; transcript stays off customer exports. Claims about SwiftUI behaviour were marked unverified and are to be checked on the device.
