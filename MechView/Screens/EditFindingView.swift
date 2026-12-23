@@ -53,6 +53,8 @@ struct EditFindingView: View {
                             }
                     }
                 }
+                // One write at a time.
+                .disabled(model.isSaving)
             }
             .navigationTitle("Edit finding")
             .navigationBarTitleDisplayMode(.inline)

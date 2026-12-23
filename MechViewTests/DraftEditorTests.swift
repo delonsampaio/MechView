@@ -5,8 +5,21 @@ import UIKit
 @testable import MechView
 
 private final class MarkingAnnotator: Annotating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var holdsNext = false
+    private var held: CheckedContinuation<Void, Never>?
+
+    /// The next drawing waits for `release()`.
+    func holdNext() { lock.withLock { holdsNext = true } }
+    var isHolding: Bool { lock.withLock { held != nil } }
+    func release() {
+        lock.withLock { let c = held; held = nil; return c }?.resume()
+    }
+
     func annotate(frameJPEG: Data, box: NormalizedBox?, severity: Severity) async throws -> Data {
-        frameJPEG + Data("|\(severity.rawValue)".utf8)
+        let hold = lock.withLock { let h = holdsNext; holdsNext = false; return h }
+        if hold { await withCheckedContinuation { c in lock.withLock { held = c } } }
+        return frameJPEG + Data("|\(severity.rawValue)".utf8)
     }
 }
 
@@ -26,6 +39,7 @@ private struct Rig {
     let store: FileInspectionStore
     let run: UUID
     let model: ReportViewModel
+    let annotator = MarkingAnnotator()
 
     init() async throws {
         store = FileInspectionStore(root: folder.appendingPathComponent("Inspections"))
@@ -57,7 +71,7 @@ private struct Rig {
             try await store.write(Data("old".utf8), .annotated(1, id), run: run)
         }
         model = ReportViewModel(
-            runID: run, store: store, pipeline: ReportOnlyPipeline(report), annotator: MarkingAnnotator())
+            runID: run, store: store, pipeline: ReportOnlyPipeline(report), annotator: annotator)
         await model.load()
     }
 
@@ -152,6 +166,51 @@ struct DraftEditorTests {
 
         #expect(editor.errorMessage != nil)
         #expect(rig.cards.first { $0.id == "f2" }?.customerSummary == "Summary f2")
+    }
+
+    @Test func twoRestoresAtOnceBothStick() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        for id in ["f1", "f2"] { _ = await rig.model.makeEditor(for: id)?.remove() }
+        async let first: Void = rig.model.restore("f1")
+        async let second: Void = rig.model.restore("f2")
+        _ = await (first, second)
+        #expect(rig.model.removed.isEmpty)
+        #expect(rig.cards.count == 2)
+    }
+
+    @Test func aSlowOlderReloadCannotBringBackOlderContent() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        try await rig.store.saveEdits(
+            ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f1", severity: .green)]),
+            revision: 1, run: rig.run)
+        rig.annotator.holdNext()
+        let slow = Task { await rig.model.reload() }
+        while !rig.annotator.isHolding { await Task.yield() }
+        try await rig.store.saveEdits(
+            ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f2", removed: true)]),
+            revision: 1, run: rig.run)
+        await rig.model.reload()
+        rig.annotator.release()
+        await slow.value
+        #expect(rig.model.removed.map(\.id) == ["f2"])
+        #expect(rig.cards.map(\.id) == ["f1"])
+        #expect(rig.cards.first?.severity == .red)
+    }
+
+    @Test func aFailedRestoreSaysSo() async throws {
+        let rig = try await Rig()
+        defer { rig.cleanUp() }
+        _ = await rig.model.makeEditor(for: "f2")?.remove()
+        let folder = rig.store.url(for: .report(1), run: rig.run).deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        await rig.model.restore("f2")
+
+        #expect(rig.model.actionError != nil)
+        #expect(rig.model.removed.map(\.id) == ["f2"])
     }
 
     @Test func unreadableEditsOrStateNeverShowTheAIText() async throws {

@@ -815,6 +815,22 @@ extension PlaygroundTests {
         #expect(model.hasEdits)
     }
 
+    @Test func editsOnTheShownOlderReportAreStillFlagged() async throws {
+        let rig = Rig()
+        defer { rig.cleanUp() }
+        let run = try await rig.seedRun()
+        let shown = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+        try await rig.store.write(Data("{}".utf8), .report(shown), run: run.id)
+        try await rig.store.saveEdits(
+            ReportEdits(updatedAt: .now, overrides: [FindingOverride(findingID: "f1", removed: true)]),
+            revision: shown, run: run.id)
+        // A later re-run that never rendered.
+        _ = try await rig.store.beginRevision(for: run.id, config: GeminiRunConfig())
+        let model = rig.model()
+        await model.load()
+        #expect(model.hasEdits)
+    }
+
     @Test func playgroundErrorsPassThroughTheKeyRedactor() async throws {
         let key = "plain-looking-secret-0123456789"
         let rig = Rig()

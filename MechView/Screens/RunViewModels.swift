@@ -646,10 +646,14 @@ final class ReportViewModel {
     var isEmpty: Bool { phase == .loaded && sections.isEmpty && removed.isEmpty }
     /// Findings the mechanic took off the report.
     private(set) var removed: [ReportCard] = []
+    /// A change from the list (not the sheet) that could not be saved.
+    var actionError: String?
     /// The revision on screen; edits belong to it.
     @ObservationIgnored private(set) var revision = 0
     @ObservationIgnored private var report: InspectionReport?
     @ObservationIgnored private var edits = ReportEdits(updatedAt: .distantPast)
+    @ObservationIgnored private var reloadGeneration = 0
+    @ObservationIgnored private var pendingChange: Task<Void, any Error>?
 
     @ObservationIgnored private let store: any InspectionStore
     @ObservationIgnored private let pipeline: any PipelineControlling
@@ -674,20 +678,26 @@ final class ReportViewModel {
 
     /// Reads the report and the edits again without going back to the spinner.
     func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         do {
             let report = try await pipeline.report(for: runID)
             // Both must succeed: without them edits could be skipped and the AI's text shown as final.
             let state = try await store.state(for: runID)
             let revision = await store.latestReportRevision(for: state) ?? state.revision
             let edits = revision >= 1 ? try await store.edits(revision: revision, run: runID) : nil
+            guard generation == reloadGeneration else { return }
             self.report = report
             self.revision = revision
             self.edits = edits ?? ReportEdits(updatedAt: .distantPast)
             inspectionDate = state.createdAt
-            await build(from: report)
-            droppedCount = await Self.droppedCount(in: store, run: runID, revision: revision)
+            await build(from: report, generation: generation)
+            let dropped = await Self.droppedCount(in: store, run: runID, revision: revision)
+            guard generation == reloadGeneration else { return }
+            droppedCount = dropped
             phase = .loaded
         } catch {
+            guard generation == reloadGeneration else { return }
             sections = []
             removed = []
             // The cause (a missing file, a decode error) is no use to a mechanic; the next step is.
@@ -705,32 +715,47 @@ final class ReportViewModel {
     }
 
     func restore(_ id: String) async {
-        guard var override = edits[findingID: id] else { return }
-        override.removed = nil
-        try? await apply(override)
+        do {
+            try await change(id) { $0.removed = nil }
+        } catch {
+            actionError = "Couldn't restore that finding. Try again."
+        }
     }
 
     func markRemoved(_ id: String) async throws {
-        var override = edits[findingID: id] ?? FindingOverride(findingID: id)
-        override.removed = true
-        try await apply(override)
+        try await change(id) { $0.removed = true }
     }
 
     /// Keeps the removed flag as it is: saving the text of a finding doesn't bring it back.
     func saveFields(_ fields: FindingOverride) async throws {
-        var fields = fields
-        fields.removed = edits[findingID: fields.findingID]?.removed
-        try await apply(fields)
+        try await change(fields.findingID) { current in
+            let removed = current.removed
+            current = fields
+            current.removed = removed
+        }
     }
 
     func clearEdits(_ id: String) async throws {
-        try await apply(FindingOverride(findingID: id))
+        try await change(id) { $0 = FindingOverride(findingID: id) }
+    }
+
+    /// Changes run one after another: two at once would each read the same file, and one would be lost.
+    private func change(_ id: String, _ edit: @escaping @MainActor (inout FindingOverride) -> Void) async throws {
+        let previous = pendingChange
+        let next = Task {
+            _ = await previous?.result
+            try await self.apply(id, edit)
+        }
+        pendingChange = next
+        try await next.value
     }
 
     /// Redrawn picture first, `edits.json` last, so a failure part way changes nothing on the report.
-    private func apply(_ override: FindingOverride) async throws {
+    private func apply(_ id: String, _ edit: @MainActor (inout FindingOverride) -> Void) async throws {
         guard let report, revision >= 1 else { throw ReportPipelineError.reportNotFound(runID) }
         var updated = try await store.edits(revision: revision, run: runID) ?? ReportEdits(updatedAt: .now)
+        var override = updated[findingID: id] ?? FindingOverride(findingID: id)
+        edit(&override)
         updated.set(override)
         updated.updatedAt = .now
         if let entry = report.findings.first(where: { $0.finding.id == override.findingID }),
@@ -774,7 +799,7 @@ final class ReportViewModel {
         return file.dropped?.count ?? 0
     }
 
-    private func build(from report: InspectionReport) async {
+    private func build(from report: InspectionReport, generation: Int) async {
         let merged = ReportEdits.merge(report, with: edits)
         let originals = Dictionary(report.findings.map { ($0.finding.id, $0.finding.severity) }, uniquingKeysWith: { a, _ in a })
         var cards: [ReportCard] = []
@@ -789,6 +814,8 @@ final class ReportViewModel {
             }
             cards.append(card)
         }
+        // A newer reload started while pictures were being drawn: its content wins.
+        guard generation == reloadGeneration else { return }
         removed = merged.removed.map { card(for: $0.entry, revision: revision) }
         // Fixed Red, Yellow, Green order; cards keep the merged order inside each section.
         sections = Severity.allCases.compactMap { severity in

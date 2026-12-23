@@ -435,7 +435,9 @@ final class PlaygroundViewModel {
               let state = try? await store.state(for: run), isCurrent(run) else { return }
         let edited: Bool
         do {
-            edited = try await store.edits(revision: state.revision, run: run)?.overrides.isEmpty == false
+            // The revision the report screen shows, which a failed re-run can leave behind the newest.
+            let shown = await store.latestReportRevision(for: state) ?? state.revision
+            edited = try await store.edits(revision: shown, run: run)?.overrides.isEmpty == false
         } catch {
             edited = true
         }

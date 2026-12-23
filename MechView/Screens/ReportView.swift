@@ -115,6 +115,12 @@ struct ReportView: View {
         .fullScreenCover(item: $viewer) { model in
             PhotoViewer(model: model, onClose: { viewer = nil })
         }
+        .alert(
+            model.actionError ?? "",
+            isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        }
         .sheet(item: $editor) { model in
             EditFindingView(model: model, onClose: { editor = nil })
         }
