@@ -9,35 +9,71 @@ enum ShopPDFRenderer {
     private static var bottom: CGFloat { page.height - margin - 20 }
     private static let photoHeight: CGFloat = 250
 
+    private static let rightWidth: CGFloat = 180
+    private static var leftWidth: CGFloat { width - rightWidth - 16 }
+
     private enum Element {
         case text(NSAttributedString, space: CGFloat)
+        case columns([NSAttributedString], [NSAttributedString])
         case photo(UIImage)
         case rule
 
         var height: CGFloat {
             switch self {
-            case .text(let text, let space):
-                ceil(text.boundingRect(
-                    with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height) + space
+            case .text(let text, let space): measured(text, width) + space
+            case .columns(let left, let right):
+                max(column(left, leftWidth), column(right, rightWidth)) + 4
             case .photo(let image): fitted(image).height + 8
             case .rule: 14
             }
         }
     }
 
+    private static func measured(_ text: NSAttributedString, _ width: CGFloat) -> CGFloat {
+        ceil(text.boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
+    }
+
+    private static func column(_ lines: [NSAttributedString], _ width: CGFloat) -> CGFloat {
+        lines.reduce(0) { $0 + measured($1, width) + 2 }
+    }
+
+    private static func draw(_ lines: [NSAttributedString], x: CGFloat, y: CGFloat, width: CGFloat) {
+        var y = y
+        for line in lines {
+            let height = measured(line, width)
+            line.draw(
+                with: CGRect(x: x, y: y, width: width, height: height),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            y += height + 2
+        }
+    }
+
     /// `photos` maps a finding's id to its picture, with the arrow or square already drawn.
     static func render(_ document: ShopDocument, photos: [String: URL]) -> Data {
-        UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+        let images = photos.compactMapValues(shrunk)
+        // Drawn twice: the first pass only counts the pages for "Page 1 of 2".
+        let first = draw(document, photos: images, total: 0)
+        return draw(document, photos: images, total: first.pages).data
+    }
+
+    private static func draw(
+        _ document: ShopDocument, photos: [String: UIImage], total: Int
+    ) -> (data: Data, pages: Int) {
+        var number = 0
+        let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
             var y = margin
-            var number = 0
 
             func newPage() {
                 context.beginPage()
                 number += 1
                 y = margin
-                text("Page \(number)", 9, color: .gray).draw(
-                    in: CGRect(x: margin, y: page.height - margin - 10, width: width, height: 14))
+                let footerY = page.height - margin - 10
+                text(document.footer, 9, color: .darkGray).draw(
+                    in: CGRect(x: margin, y: footerY, width: width - 80, height: 14))
+                text("Page \(number) of \(max(total, number))", 9, color: .darkGray).draw(
+                    in: CGRect(x: page.width - margin - 70, y: footerY, width: 70, height: 14))
             }
 
             /// Keeps a block on one page when it can fit on one.
@@ -51,6 +87,9 @@ enum ShopPDFRenderer {
                         string.draw(
                             with: CGRect(x: margin, y: y + space, width: width, height: element.height),
                             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    case .columns(let left, let right):
+                        Self.draw(left, x: margin, y: y, width: leftWidth)
+                        Self.draw(right, x: page.width - margin - rightWidth, y: y, width: rightWidth)
                     case .photo(let image):
                         image.draw(in: CGRect(origin: CGPoint(x: margin, y: y + 6), size: fitted(image)))
                     case .rule:
@@ -65,20 +104,22 @@ enum ShopPDFRenderer {
             }
 
             newPage()
-            place([.text(text("Inspection report", 20, bold: true), space: 0),
-                   .text(text(document.disclaimer, 10, color: .darkGray), space: 2)])
-            place(document.headerLines.map { .text(text($0, 11), space: 2) })
-            if !document.vehicleLines.isEmpty {
-                place([.rule] + document.vehicleLines.map { .text(text($0, 13, bold: true), space: 2) })
-            }
+            let left = [text("Inspection report", 20, bold: true), text(document.disclaimer, 9, color: .darkGray)]
+                + document.vehicleLines.map { line in
+                    line.hasPrefix("VIN: ") ? vinText(line) : text(line, 12, bold: true)
+                }
+            let right = (document.repairOrderLine.map { [text($0, 14, bold: true)] } ?? [])
+                + document.headerLines.map { text($0, 10) }
+            place([.columns(left, right)])
             for section in document.sections {
                 for (index, item) in section.items.enumerated() {
                     var block: [Element] = []
-                    // The section's name travels with its first item.
-                    if index == 0 { block += [.rule, heading(section.severity)] }
-                    block.append(.text(text(item.title, 13, bold: true), space: 10))
-                    block += item.lines.map { .text(text($0, 11), space: 3) }
-                    if let url = photos[item.id], let image = shrunk(url) { block.append(.photo(image)) }
+                    // A line between the urgency groups; each title names its own urgency.
+                    if index == 0 { block.append(.rule) }
+                    block.append(.text(text(item.title, 13, bold: true, color: color(section.severity)), space: 6))
+                    if let spoken = item.spoken { block.append(.text(text(spoken, 12, bold: true), space: 3)) }
+                    block += item.lines.map { .text(text($0, 10, color: .darkGray), space: 3) }
+                    if let image = photos[item.id] { block.append(.photo(image)) }
                     place(block)
                 }
             }
@@ -90,16 +131,31 @@ enum ShopPDFRenderer {
                     + document.recallLines.map { .text(text($0, 11), space: 3) })
             }
         }
+        return (data, number)
+    }
+
+    /// Fixed-width so 0/O and 1/I stay apart, the last 8 bold for parts lookup. No spaces: it gets copied.
+    private static func vinText(_ line: String) -> NSAttributedString {
+        let string = NSMutableAttributedString(string: line, attributes: [
+            .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: UIColor.black,
+        ])
+        let tail = min(8, line.utf16.count)
+        string.addAttribute(
+            .font, value: UIFont.monospacedSystemFont(ofSize: 12, weight: .heavy),
+            range: NSRange(location: line.utf16.count - tail, length: tail))
+        return string
     }
 
     private static func heading(_ severity: Severity) -> Element {
-        let name = severity.label.uppercased()
-        let color: UIColor = switch severity {
+        .text(text(severity.label.uppercased(), 12, bold: true, color: color(severity)), space: 4)
+    }
+
+    private static func color(_ severity: Severity) -> UIColor {
+        switch severity {
         case .red: UIColor(red: 0.75, green: 0.1, blue: 0.1, alpha: 1)
         case .yellow: UIColor(red: 0.6, green: 0.4, blue: 0, alpha: 1)
         case .green: UIColor(red: 0.1, green: 0.45, blue: 0.15, alpha: 1)
         }
-        return .text(text(name, 12, bold: true, color: color), space: 4)
     }
 
     private static func text(

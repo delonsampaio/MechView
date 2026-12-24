@@ -40,7 +40,7 @@ struct ShopPDFRendererTests {
         let pdf = try #require(PDFDocument(data: data))
         let text = try #require(pdf.string)
         for expected in ["Inspection report", "Repair order 10482", "Sam's Garage", "not an estimate", "URGENT",
-                         "Part a", "Part c", "words b", "Part d: Summary d", "Page 2"] {
+                         "Part a", "Part c", "words b", "Part d: Summary d", "Page 1 of ", "Page 2 of "] {
             #expect(text.contains(expected), "\(expected)")
         }
         #expect(pdf.pageCount >= 2)
@@ -65,6 +65,37 @@ struct SharePDFViewModelTests {
     private func model(_ store: FileInspectionStore, _ run: UUID, _ defaults: UserDefaults) -> SharePDFViewModel {
         SharePDFViewModel(
             runID: run, store: store, cards: [], vehicle: nil, date: Date(timeIntervalSince1970: 0), defaults: defaults)
+    }
+
+    @Test func closingKeepsWhatWasTypedAndAnOldReportKeepsItsNames() async throws {
+        let (store, run, folder, defaults) = try await rig()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = model(store, run, defaults)
+        await first.load()
+        first.repairOrder = "77"
+        first.odometer = "100"
+        first.technician = "Ana"
+        await first.save()
+
+        defaults.set("Ben", forKey: "share.technician")
+        let again = model(store, run, defaults)
+        await again.load()
+        #expect([again.repairOrder, again.odometer, again.technician] == ["77", "100", "Ana"])
+        _ = await again.makePDF()
+        #expect(defaults.string(forKey: "share.technician") == "Ben", "Re-sharing an old report changes no default")
+    }
+
+    @Test func aSpokenMileageIsOfferedButNeverFilledIn() async throws {
+        let (store, run, folder, defaults) = try await rig()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try await store.update(run) { $0.spokenOdometer = "88,120 miles" }
+        let sheet = model(store, run, defaults)
+        await sheet.load()
+        #expect(sheet.odometer.isEmpty)
+        #expect(sheet.suggestedOdometer == "88,120 miles")
+        sheet.useSuggestedOdometer()
+        #expect(sheet.odometer == "88,120 miles")
+        #expect(sheet.suggestedOdometer == nil)
     }
 
     @Test func namesAreRememberedAndJobNumbersBelongToTheReport() async throws {

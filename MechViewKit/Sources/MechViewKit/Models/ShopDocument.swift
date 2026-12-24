@@ -44,6 +44,8 @@ public struct ShopDocument: Sendable, Equatable {
     public struct Item: Sendable, Equatable {
         public let id: String
         public let title: String
+        /// The technician's words: what parts and estimating read first.
+        public let spoken: String?
         public let lines: [String]
     }
 
@@ -53,6 +55,9 @@ public struct ShopDocument: Sendable, Equatable {
     }
 
     public let disclaimer: String
+    public let repairOrderLine: String?
+    /// Bottom of every page, so a loose sheet still says which job it belongs to.
+    public let footer: String
     public let headerLines: [String]
     public let vehicleLines: [String]
     public let sections: [Section]
@@ -69,6 +74,8 @@ public struct ShopDocument: Sendable, Equatable {
         }
         return ShopDocument(
             disclaimer: "Internal shop copy. Visual inspection, not an estimate.",
+            repairOrderLine: clean(header.repairOrder).isEmpty ? nil : "Repair order \(clean(header.repairOrder))",
+            footer: footer(header, vehicle),
             headerLines: headerLines(header, dateText),
             vehicleLines: vehicleLines(vehicle),
             sections: sections,
@@ -85,12 +92,24 @@ public struct ShopDocument: Sendable, Equatable {
         func add(_ prefix: String, _ value: String) {
             if !clean(value).isEmpty { lines.append(prefix + clean(value)) }
         }
-        add("Repair order ", header.repairOrder)
         add("Inspected ", dateText)
         add("", header.shopName)
         add("Technician: ", header.technician)
         add("Odometer: ", header.odometer)
         return lines
+    }
+
+    private static func footer(_ header: ShopHeader, _ record: VehicleRecord?) -> String {
+        var parts: [String] = []
+        if !clean(header.repairOrder).isEmpty { parts.append("RO \(clean(header.repairOrder))") }
+        if let info = record?.vehicle {
+            let name = [info.modelYear, info.make, info.model].map(clean).filter { !$0.isEmpty }
+            if !name.isEmpty { parts.append(name.joined(separator: " ")) }
+        }
+        if let vin = record?.vehicle?.vin ?? record?.enteredVIN, !vin.isEmpty {
+            parts.append("VIN \u{2026}\(vin.suffix(8))")
+        }
+        return parts.joined(separator: " \u{00B7} ")
     }
 
     private static func vehicleLines(_ record: VehicleRecord?) -> [String] {
@@ -113,12 +132,13 @@ public struct ShopDocument: Sendable, Equatable {
             lines.append("Trouble codes: \(finding.troubleCodes.joined(separator: ", "))")
         }
         lines.append(finding.summary)
-        if !clean(finding.transcript).isEmpty {
-            lines.append("Technician said: \u{201C}\(clean(finding.transcript))\u{201D}")
-        }
+        let words = clean(finding.transcript)
+        let name = measurement.isEmpty ? finding.component : "\(finding.component) \u{00B7} \(measurement)"
         return Item(
             id: finding.id,
-            title: measurement.isEmpty ? finding.component : "\(finding.component) \u{00B7} \(measurement)",
+            // Written out, so it survives a black and white printer.
+            title: "\(finding.severity == .red ? "URGENT" : "MONITOR"): \(name)",
+            spoken: words.isEmpty ? nil : "Technician said: \u{201C}\(words)\u{201D}",
             lines: lines)
     }
 

@@ -14,10 +14,13 @@ public struct DroppedFinding: Sendable, Equatable, Codable {
 public struct Pass1Decoding: Sendable, Equatable, Codable {
     public var findings: [Finding]
     public var dropped: [DroppedFinding]
+    /// The mileage the mechanic said aloud, if any. A suggestion only, never filled in by itself.
+    public var odometer: String?
 
-    public init(findings: [Finding], dropped: [DroppedFinding]) {
+    public init(findings: [Finding], dropped: [DroppedFinding], odometer: String? = nil) {
         self.findings = findings
         self.dropped = dropped
+        self.odometer = odometer
     }
 }
 
@@ -36,11 +39,17 @@ public enum Pass1Decoder {
                 dropped.append(DroppedFinding(index: index, reason: error.reason))
             }
         }
-        return Pass1Decoding(findings: findings, dropped: dropped)
+        // Only words with a number in them count; anything else means none was said.
+        let miles = (try? envelope.odometer?.result.get())?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Pass1Decoding(
+            findings: findings, dropped: dropped,
+            odometer: miles?.contains(where: \.isNumber) == true ? miles : nil)
     }
 
     private struct Envelope: Decodable {
         let findings: [LossyElement<Finding>]
+        /// Lossy too: a wrong type here must not fail the findings.
+        let odometer: LossyElement<String>?
     }
 
     private struct ElementError: Error {

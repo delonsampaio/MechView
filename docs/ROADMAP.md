@@ -52,6 +52,13 @@ Before a first real shop tries it (research 2026-12-23):
 - [ ] Delete a report (and its uploaded video)
 - [ ] The shop's consent to record audio in the bay
 
+Later, after the proof of concept (research 2026-12-23):
+- [ ] Repair order picked from a list of jobs sent to the app (needs logins, a server and a link to the shop's software)
+- [ ] Odometer from a photo of the dashboard, with miles/km, confirmed by the mechanic
+- [ ] Shop name, logo and phone on a settings screen
+- [ ] Technician picker for shared phones, then logins
+- [ ] A customer copy of the PDF (a shop copy exists)
+
 Before a public App Store release:
 - [ ] Gemini key moved to a server (it is in the app today)
 - [ ] Permission asked before video goes to third-party AI (guideline 5.1.2(i))

@@ -9,7 +9,9 @@ public enum PromptBuilder {
     public static let pass1TaskPrompt = """
     Watch the whole video and listen to the mechanic. Return one finding for each component or issue \
     the mechanic discusses, following the system instruction and the required JSON schema. \
-    Return {"findings": []} if there are no inspection findings.
+    Return {"findings": []} if there are no inspection findings. Also return `odometer`: the vehicle's \
+    mileage only if the mechanic says it aloud, as digits with the unit they said; otherwise null. Never \
+    read it from the picture or estimate it.
     """
 
     public static func pass2TaskPrompt(component: String, visualTargetHint: String) -> String {
@@ -59,8 +61,9 @@ public enum PromptBuilder {
                     ].map(JSONValue.string)),
                 ]),
             ]),
+            "odometer": .object(["type": .array([.string("string"), .string("null")])]),
         ]),
-        "required": .array([.string("findings")]),
+        "required": .array([.string("findings"), .string("odometer")]),
     ])
 
     static let pass2Schema: JSONValue = .object([

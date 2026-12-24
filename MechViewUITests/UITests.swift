@@ -690,9 +690,9 @@ final class UITests: XCTestCase {
         share.tap()
         let ro = app.textFields["share.repairOrder"]
         XCTAssertTrue(ro.waitForExistence(timeout: 5))
-        for id in ["share.shopName", "share.technician", "share.odometer"] {
-            XCTAssertTrue(app.textFields[id].exists, id)
-        }
+        XCTAssertTrue(app.textFields["share.odometer"].exists)
+        // Saved names fold into one line with Edit; otherwise both boxes show.
+        XCTAssertTrue(app.textFields["share.shopName"].exists || app.buttons["share.editNames"].exists)
         ro.tap()
         ro.typeText("10482")
         capture("share-sheet")

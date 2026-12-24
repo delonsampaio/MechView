@@ -12,6 +12,12 @@ final class SharePDFViewModel: Identifiable {
     var technician = ""
     var repairOrder = ""
     var odometer = ""
+    /// Heard in the video. Offered while the odometer box is empty.
+    private var spokenOdometer: String?
+    var suggestedOdometer: String? { odometer.isEmpty ? spokenOdometer : nil }
+    /// Both names are already known, so they can show as one line.
+    private(set) var namesAreSaved = false
+    @ObservationIgnored private var loaded: (shop: String, technician: String)?
     private(set) var errorMessage: String?
     private(set) var isMaking = false
 
@@ -35,30 +41,55 @@ final class SharePDFViewModel: Identifiable {
     }
 
     func load() async {
-        shopName = defaults.string(forKey: Self.shopKey) ?? ""
-        technician = defaults.string(forKey: Self.technicianKey) ?? ""
         let state = try? await store.state(for: runID)
+        shopName = state?.shopName ?? defaults.string(forKey: Self.shopKey) ?? ""
+        technician = state?.technician ?? defaults.string(forKey: Self.technicianKey) ?? ""
         repairOrder = state?.scope?.repairOrderNumber ?? ""
         odometer = state?.odometer ?? ""
+        spokenOdometer = state?.spokenOdometer
+        namesAreSaved = !shopName.isEmpty && !technician.isEmpty
+        loaded = (shopName, technician)
     }
 
-    /// Remembers what was typed and writes the PDF to a temporary file.
-    func makePDF() async -> URL? {
-        guard !isMaking else { return nil }
-        isMaking = true
-        defer { isMaking = false }
-        errorMessage = nil
-        defaults.set(shopName, forKey: Self.shopKey)
-        defaults.set(technician, forKey: Self.technicianKey)
-        let ro = repairOrder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let miles = odometer.trimmingCharacters(in: .whitespacesAndNewlines)
+    func useSuggestedOdometer() {
+        if let suggestedOdometer { odometer = suggestedOdometer }
+    }
+
+    /// Keeps what was typed, with this report and as the phone's default names. Closing the sheet calls it.
+    func save() async { await save(stampingNames: false) }
+
+    private func save(stampingNames: Bool) async {
+        // Nothing to keep before the sheet has its values; saving then would erase them.
+        guard let loaded else { return }
+        let shopChanged = shopName != loaded.shop, technicianChanged = technician != loaded.technician
+        // Only a name typed now becomes the default: re-sharing an old report must not.
+        if shopChanged { defaults.set(shopName, forKey: Self.shopKey) }
+        if technicianChanged { defaults.set(technician, forKey: Self.technicianKey) }
+        let ro = trimmed(repairOrder), miles = trimmed(odometer)
+        let shop = shopName, tech = technician
         // A failure here only means retyping next time.
         _ = try? await store.update(runID) { state in
             var scope = state.scope ?? InspectionScope()
             scope.repairOrderNumber = ro.isEmpty ? nil : ro
             state.scope = scope
             state.odometer = miles.isEmpty ? nil : miles
+            if stampingNames || shopChanged { state.shopName = shop }
+            if stampingNames || technicianChanged { state.technician = tech }
         }
+    }
+
+    private func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Saves what was typed and writes the PDF to a temporary file.
+    func makePDF() async -> URL? {
+        guard !isMaking else { return nil }
+        isMaking = true
+        defer { isMaking = false }
+        errorMessage = nil
+        await save(stampingNames: true)
+        let ro = trimmed(repairOrder), miles = trimmed(odometer)
 
         let document = ShopDocument.make(
             header: ShopHeader(shopName: shopName, technician: technician, repairOrder: ro, odometer: miles),
@@ -92,6 +123,8 @@ struct SharePDFSheet: View {
     @Bindable var model: SharePDFViewModel
     let onClose: () -> Void
     @State private var file: SharedFile?
+    @State private var editingNames = false
+    @FocusState private var repairOrderFocused: Bool
 
     private struct SharedFile: Identifiable {
         let url: URL
@@ -102,12 +135,26 @@ struct SharePDFSheet: View {
         NavigationStack {
             Form {
                 Section("This job") {
-                    field("Repair order number", $model.repairOrder, id: "share.repairOrder")
-                    field("Odometer", $model.odometer, id: "share.odometer")
+                    field("RO number", $model.repairOrder, id: "share.repairOrder", keyboard: .numbersAndPunctuation)
+                        .focused($repairOrderFocused)
+                    field("Odometer", $model.odometer, id: "share.odometer", keyboard: .numbersAndPunctuation)
+                    if let heard = model.suggestedOdometer {
+                        Button("Use \(heard), heard in the video", action: model.useSuggestedOdometer)
+                            .accessibilityIdentifier("share.useOdometer")
+                    }
                 }
                 Section("Remembered on this phone") {
-                    field("Shop name", $model.shopName, id: "share.shopName")
-                    field("Your name", $model.technician, id: "share.technician")
+                    if model.namesAreSaved && !editingNames {
+                        HStack {
+                            Text("\(model.shopName) \u{00B7} \(model.technician)")
+                            Spacer()
+                            Button("Edit") { editingNames = true }
+                                .accessibilityIdentifier("share.editNames")
+                        }
+                    } else {
+                        field("Shop name", $model.shopName, id: "share.shopName")
+                        field("Technician name", $model.technician, id: "share.technician")
+                    }
                 }
                 if let error = model.errorMessage {
                     Text(error).foregroundStyle(.red)
@@ -136,25 +183,45 @@ struct SharePDFSheet: View {
                 }
             }
         }
-        .task { await model.load() }
-        .sheet(item: $file) { file in
-            ActivityView(url: file.url)
+        .task {
+            await model.load()
+            if model.repairOrder.isEmpty { repairOrderFocused = true }
+        }
+        // Done, a swipe down and a finished share all end here.
+        .onDisappear { Task { await model.save() } }
+        .sheet(item: $file) { shared in
+            ActivityView(url: shared.url) {
+                file = nil
+                onClose()
+            }
         }
     }
 
-    private func field(_ title: String, _ text: Binding<String>, id: String) -> some View {
-        TextField(title, text: text)
-            .autocorrectionDisabled()
-            .accessibilityIdentifier(id)
+    private func field(
+        _ title: String, _ text: Binding<String>, id: String, keyboard: UIKeyboardType = .default
+    ) -> some View {
+        LabeledContent(title) {
+            TextField("Optional", text: text)
+                .keyboardType(keyboard)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.trailing)
+                .accessibilityIdentifier(id)
+        }
     }
 }
 
 /// The system share sheet: Messages, Mail, AirDrop, Files.
 private struct ActivityView: UIViewControllerRepresentable {
     let url: URL
+    /// Called only when something was actually sent or saved, not when the sheet is dismissed.
+    let onShared: @MainActor () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, _ in
+            if completed { MainActor.assumeIsolated { onShared() } }
+        }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

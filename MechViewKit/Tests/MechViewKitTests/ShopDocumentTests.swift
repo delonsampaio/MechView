@@ -41,9 +41,11 @@ struct ShopDocumentTests {
         #expect(empty.disclaimer == "Internal shop copy. Visual inspection, not an estimate.")
         let full = make(ShopHeader(
             shopName: " Sam's Garage ", technician: "Sam", repairOrder: "10482", odometer: "88,120"))
+        #expect(full.repairOrderLine == "Repair order 10482")
         #expect(full.headerLines == [
-            "Repair order 10482", "Inspected Dec 23, 2026", "Sam's Garage", "Technician: Sam", "Odometer: 88,120",
+            "Inspected Dec 23, 2026", "Sam's Garage", "Technician: Sam", "Odometer: 88,120",
         ])
+        #expect(empty.repairOrderLine == nil)
     }
 
     @Test func vehicleCarriesWhatPartsNeeds() {
@@ -61,12 +63,19 @@ struct ShopDocumentTests {
             finding(.red, "Brakes", measurement: "2 mm", codes: ["C0035", "C0040"]),
         ])
         #expect(document.sections.map(\.severity) == [.red, .yellow])
-        #expect(document.sections[0].items[0].title == "Brakes \u{00B7} 2 mm")
-        #expect(document.sections[0].items[0].lines == [
-            "Trouble codes: C0035, C0040", "Summary of Brakes", "Technician said: \u{201C}pads are thin\u{201D}",
-        ])
+        #expect(document.sections[0].items[0].title == "URGENT: Brakes \u{00B7} 2 mm")
+        #expect(document.sections[1].items[0].title == "MONITOR: Battery")
+        #expect(document.sections[0].items[0].spoken == "Technician said: \u{201C}pads are thin\u{201D}")
+        #expect(document.sections[1].items[0].spoken == nil)
+        #expect(document.sections[0].items[0].lines == ["Trouble codes: C0035, C0040", "Summary of Brakes"])
         #expect(document.sections[1].items[0].lines == ["Summary of Battery"])
         #expect(document.goodLines == ["Wipers: Summary of Wipers"])
+    }
+
+    @Test func everyPageNamesTheJob() {
+        #expect(make().footer.isEmpty)
+        #expect(make(ShopHeader(repairOrder: "10482"), vehicle: vehicle()).footer
+            == "RO 10482 \u{00B7} 2011 BMW X3 \u{00B7} VIN \u{2026}3A004352")
     }
 
     @Test func onlyUrgentRecallsAreSpelledOut() {

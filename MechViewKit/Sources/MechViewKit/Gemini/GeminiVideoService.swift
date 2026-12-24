@@ -280,6 +280,7 @@ extension GeminiVideoService {
             state.failureMessage = nil
             state.findingCount = findings.count
             state.worstSeverity = findings.first?.severity
+            state.spokenOdometer = decoded.odometer
         }
         return findings
     }
