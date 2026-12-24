@@ -45,6 +45,8 @@ public struct RunState: Codable, Sendable, Equatable {
     public var status: InspectionStatus?
     /// Audit timestamp for the lifecycle layer. Not stamped in M1.
     public var updatedAt: Date?
+    /// Typed by the mechanic when sharing, for the repair order.
+    public var odometer: String?
 
     public init(
         schemaVersion: Int = 1,

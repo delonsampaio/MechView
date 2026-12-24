@@ -680,6 +680,30 @@ final class UITests: XCTestCase {
         (value as? String)?.replacingOccurrences(of: " ", with: "") ?? ""
     }
 
+    // MARK: Shop copy
+
+    func testSharingAReportAsAPDF() {
+        let app = launch(fixture: "report-mixed")
+        openFirstRun(in: app)
+        let share = app.buttons["report.share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10), "The report offers Share PDF")
+        share.tap()
+        let ro = app.textFields["share.repairOrder"]
+        XCTAssertTrue(ro.waitForExistence(timeout: 5))
+        for id in ["share.shopName", "share.technician", "share.odometer"] {
+            XCTAssertTrue(app.textFields[id].exists, id)
+        }
+        ro.tap()
+        ro.typeText("10482")
+        capture("share-sheet")
+        let send = app.buttons["share.send"]
+        XCTAssertTrue(send.isHittable, "Above the keyboard")
+        send.tap()
+        let activity = app.otherElements["ActivityListView"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 15), "The system share sheet opens")
+        capture("share-activity")
+    }
+
     // MARK: Bay camera
 
     func testRecordingOffersDoneOnlyOncePaused() {

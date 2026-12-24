@@ -1,0 +1,95 @@
+import Foundation
+import MechViewKit
+import PDFKit
+import Testing
+import UIKit
+@testable import MechView
+
+private func temporaryFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pdf-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+}
+
+private func photo(in folder: URL) throws -> URL {
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 1080, height: 1920)).image { context in
+        UIColor.darkGray.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 1080, height: 1920))
+    }
+    let url = folder.appendingPathComponent("p.jpg")
+    try #require(image.jpegData(compressionQuality: 0.9)).write(to: url)
+    return url
+}
+
+private func finding(_ id: String, _ severity: Severity) -> ShopFinding {
+    ShopFinding(
+        id: id, severity: severity, component: "Part \(id)", measurement: nil, summary: "Summary \(id)",
+        transcript: "words \(id)", troubleCodes: [])
+}
+
+@MainActor
+struct ShopPDFRendererTests {
+    @Test func drawsSelectableTextAndPaginatesPhotos() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = try photo(in: folder)
+        let document = ShopDocument.make(
+            header: ShopHeader(shopName: "Sam's Garage", repairOrder: "10482"), dateText: "Dec 23, 2026",
+            vehicle: nil, findings: [finding("a", .red), finding("b", .red), finding("c", .yellow), finding("d", .green)])
+        let data = ShopPDFRenderer.render(document, photos: ["a": image, "b": image, "c": image])
+        let pdf = try #require(PDFDocument(data: data))
+        let text = try #require(pdf.string)
+        for expected in ["Inspection report", "Repair order 10482", "Sam's Garage", "not an estimate", "URGENT",
+                         "Part a", "Part c", "words b", "Part d: Summary d", "Page 2"] {
+            #expect(text.contains(expected), "\(expected)")
+        }
+        #expect(pdf.pageCount >= 2)
+        let page = try #require(pdf.page(at: 0)).bounds(for: .mediaBox)
+        #expect(page.size == CGSize(width: 612, height: 792))
+        #expect(data.count < 1_500_000, "Photos are shrunk")
+    }
+}
+
+@MainActor
+struct SharePDFViewModelTests {
+    private func rig() async throws -> (FileInspectionStore, UUID, URL, UserDefaults) {
+        let folder = try temporaryFolder()
+        let store = FileInspectionStore(root: folder.appendingPathComponent("Inspections"))
+        let source = folder.appendingPathComponent("a.mov")
+        try Data([1]).write(to: source)
+        let run = try await store.createRun(copying: source, durationSeconds: 10)
+        let defaults = try #require(UserDefaults(suiteName: "pdf-\(UUID().uuidString)"))
+        return (store, run.id, folder, defaults)
+    }
+
+    private func model(_ store: FileInspectionStore, _ run: UUID, _ defaults: UserDefaults) -> SharePDFViewModel {
+        SharePDFViewModel(
+            runID: run, store: store, cards: [], vehicle: nil, date: Date(timeIntervalSince1970: 0), defaults: defaults)
+    }
+
+    @Test func namesAreRememberedAndJobNumbersBelongToTheReport() async throws {
+        let (store, run, folder, defaults) = try await rig()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = model(store, run, defaults)
+        await first.load()
+        first.shopName = "Sam's Garage"
+        first.technician = "Sam"
+        first.repairOrder = "10482/A"
+        first.odometer = "88120"
+        let url = try #require(await first.makePDF())
+        #expect(url.lastPathComponent == "Inspection RO 10482-A.pdf")
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        let again = model(store, run, defaults)
+        await again.load()
+        #expect([again.shopName, again.technician, again.repairOrder, again.odometer]
+            == ["Sam's Garage", "Sam", "10482/A", "88120"])
+
+        let other = try await store.createRun(
+            copying: folder.appendingPathComponent("a.mov"), durationSeconds: 10)
+        let next = model(store, other.id, defaults)
+        await next.load()
+        #expect(next.shopName == "Sam's Garage")
+        #expect(next.repairOrder.isEmpty && next.odometer.isEmpty)
+    }
+}

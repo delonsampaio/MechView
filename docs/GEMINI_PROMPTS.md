@@ -478,3 +478,13 @@ Research and answer, separating what is a fact with a source from your own judge
 
 Then give a short ranked list: must have before a first real shop tries it, must have before public release, can wait. Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark those claims unverified. Do not propose that the AI diagnose or price anything. No code. Under 900 words.
 ```
+
+## [FOR VS CODE GEMINI] Shop copy PDF and share sheet UX review (model: Neon)
+
+```
+Act as a read-only UX reviewer. First read @GEMINI.md and follow its rules. Open and look at @docs/ui-review/pdf/sample.pdf; if you cannot see it, say so and stop. Then read @docs/superpowers/specs/2026-12-23-m2-shop-pdf-design.md, @MechView/Media/ShopPDFRenderer.swift and @MechView/Screens/SharePDFSheet.swift.
+
+Readers of the PDF: a parts person ordering parts and whoever writes the estimate, often on a phone screen or printed. The writer: a mechanic on a shop floor with dirty hands. This is a proof of concept. The sample uses made-up data: repeated sentences and a gray box instead of a photo are placeholders.
+
+Give findings ordered by impact: what a reader would miss or misread in the PDF, and what slows the mechanic on the share sheet, with one concrete fix each and a small text sketch where layout changes. Say what is fine as it is. Do not propose prices, labor hours, a customer copy or integrations. No code. Under 400 words.
+```

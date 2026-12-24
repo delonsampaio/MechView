@@ -1,6 +1,6 @@
 # M2: Shop copy PDF (proof of concept)
 
-Status: awaiting owner approval. No app code yet.
+Status: approved 2026-12-23, with the changes from Gemini's shop research.
 
 ## Intent
 The mechanic sends a checked report to a coworker (parts, or whoever writes the estimate) as a PDF.
@@ -21,16 +21,17 @@ screen, blurring plates.
 
 ## Flow
 Report screen, **Share PDF** (top right) opens a small sheet: shop name and your name (remembered on this
-phone), repair order number (saved with this report), then **Share**. All three may be left empty.
+phone), repair order number and odometer (saved with this report), then **Share**. All may be left empty.
 
 ## PDF content, in order
-- Header: "Inspection report", RO number, inspection date, shop name, technician name.
-- Vehicle, when added: year make model, trim, engine, full VIN. An unconfirmed vehicle says so.
+- Header: "Inspection report", RO number, inspection date, shop name, technician name, odometer, and the line
+  "Internal shop copy. Visual inspection, not an estimate."
+- Vehicle, when added: year make model, trim, engine, drivetrain, full VIN. An unconfirmed vehicle says so.
 - Findings, Urgent then Monitor then Good, as the app shows them (edits applied, removed ones left out):
-  part, measurement, summary, "Technician said" words, and the photo with its arrow or square. Good items
-  without a photo are just listed.
-- Recalls, when checked: component, campaign number, Do Not Drive and Park outside marks, with "Listed for
-  this model year, not confirmed for this vehicle."
+  part, measurement, trouble codes, summary, "Technician said" words, and the photo with its arrow or square.
+  Good items are a short text list without photos.
+- Recalls, when checked: Do Not Drive and Park outside ones with component and campaign number, then a count
+  of the others, with "Listed for this model year, not confirmed for this vehicle."
 - Footer: page numbers.
 
 ## Rules

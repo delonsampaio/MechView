@@ -646,6 +646,8 @@ struct ReportCard: Identifiable, Equatable {
     var isEdited = false
     /// The mechanic set the square, so redraws don't add room around it.
     var isExactBox = false
+    /// Codes the mechanic said aloud.
+    var troubleCodes: [String] = []
 
     /// Says why no arrow is drawn, but only when there is a frame the arrow would have been on.
     var showsNoArrowNote: Bool { !hasArrow && imageURL != nil }
@@ -935,7 +937,8 @@ final class ReportViewModel {
             rawURL: existing(.frame(revision, finding.id), revision: revision),
             annotatedURL: existing(.annotated(revision, finding.id), revision: revision),
             box: entry.box2d.flatMap(NormalizedBox.init(array:)),
-            timestamp: entry.usedTimestamp)
+            timestamp: entry.usedTimestamp,
+            troubleCodes: finding.dtcCodes)
     }
 
     private func existing(_ file: RunFile, revision: Int) -> URL? {
