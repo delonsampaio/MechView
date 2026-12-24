@@ -488,3 +488,17 @@ Readers of the PDF: a parts person ordering parts and whoever writes the estimat
 
 Give findings ordered by impact: what a reader would miss or misread in the PDF, and what slows the mechanic on the share sheet, with one concrete fix each and a small text sketch where layout changes. Say what is fine as it is. Do not propose prices, labor hours, a customer copy or integrations. No code. Under 400 words.
 ```
+
+## [FOR VS CODE GEMINI] Repair order, odometer, shop and technician setup (design research, model: Carbon)
+
+```
+Act as a read-only product and design researcher. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/ROADMAP.md, @docs/SPEC.md, @docs/superpowers/specs/2026-12-23-m2-shop-pdf-design.md and @MechView/Screens/SharePDFSheet.swift. Today MechView is a proof of concept: one iPhone, no backend, no login, shop software not known. A sheet shown when sharing a PDF asks for repair order number, odometer, shop name and technician name.
+
+Answer each, giving what to do now in the proof of concept and what to do later:
+1. Repair order number: how do digital vehicle inspection products and shop management systems get it onto an inspection? Does the technician type it, scan it, or is a job sent to the app and picked from a list? What must be true before jobs can be sent to the app?
+2. Odometer: should the app fill it automatically when the mechanic says the mileage aloud, or when the dashboard shows it in the walkaround video? Compare the existing Gemini analysis pass with on-device Apple Vision text recognition (the app already reads VINs on the device this way). Say how errors are caught (trip meter, miles versus kilometers, misheard digits) and whether confirmation is required. The app must never invent a value.
+3. Shop name: where should it be set and edited (first launch, a settings screen, the share sheet)?
+4. Technician: should each technician have a profile in the app? Consider one phone per tech versus a shared shop phone, with no login now and accounts later. Say what to store now so accounts can be added without rework.
+
+Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark them unverified. Separate facts from your judgement. No code. Under 600 words.
+```
