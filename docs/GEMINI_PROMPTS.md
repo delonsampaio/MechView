@@ -464,3 +464,17 @@ Decided already, do not reopen: Done appears only once paused; Done goes straigh
 
 Give findings ordered by impact: what confuses or slows the user, and one concrete SwiftUI-native fix (iOS 18+) for each, with a small text sketch where layout changes. Include legibility over a bright or busy live picture. Say what is fine as it is. No code. Under 400 words.
 ```
+
+## [FOR VS CODE GEMINI] What a shop needs before release (research, model: Carbon)
+
+```
+Act as a read-only product and release researcher. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/ROADMAP.md, @docs/SPEC.md and @docs/superpowers/specs/2026-12-23-m2-shop-pdf-design.md. MechView is a proof of concept today: one iPhone, no backend, no login. The mechanic is the diagnostic expert. Reports first go to a coworker (parts or estimating); the shop's software is not known yet.
+
+Research and answer, separating what is a fact with a source from your own judgement:
+1. What do independent repair shops need from a digital vehicle inspection app before they would use it daily? Cover technician, parts, service advisor and owner. Name what existing DVI products offer and which of it is essential versus nice to have.
+2. What must the shop copy PDF contain for parts ordering and estimating? Say what the design is missing or should drop.
+3. Which shop management systems do small US shops commonly use, and how do inspection results usually get into them?
+4. What blocks a public App Store release of this app as built? Check at least: the Gemini API key shipped inside the app, sending walkaround video (faces, plates, voices) to a third-party AI and the consent and disclosure Apple and Google require, free versus paid API data use, privacy policy and privacy manifest, account and data deletion rules, and legal or liability wording on a report.
+
+Then give a short ranked list: must have before a first real shop tries it, must have before public release, can wait. Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark those claims unverified. Do not propose that the AI diagnose or price anything. No code. Under 900 words.
+```
