@@ -52,7 +52,11 @@ enum ShopPDFRenderer {
 
     /// `photos` maps a finding's id to its picture, with the arrow or square already drawn.
     static func render(_ document: ShopDocument, photos: [String: URL]) -> Data {
-        let images = photos.compactMapValues(shrunk)
+        var images: [String: UIImage] = [:]
+        for (id, url) in photos {
+            // The dashboard is evidence, not a finding: it prints smaller.
+            images[id] = shrunk(url, maxHeight: id == ShopDocument.odometerPhotoID ? 160 : photoHeight)
+        }
         // Drawn twice: the first pass only counts the pages for "Page 1 of 2".
         let first = draw(document, photos: images, total: 0)
         return draw(document, photos: images, total: first.pages).data
@@ -111,6 +115,10 @@ enum ShopPDFRenderer {
             let right = (document.repairOrderLine.map { [text($0, 14, bold: true)] } ?? [])
                 + document.headerLines.map { text($0, 10) }
             place([.columns(left, right)])
+            if let dashboard = photos[ShopDocument.odometerPhotoID] {
+                place([.text(text("Dashboard, from the walkaround video", 9, color: .darkGray), space: 6),
+                       .photo(dashboard)])
+            }
             for section in document.sections {
                 for (index, item) in section.items.enumerated() {
                     var block: [Element] = []
@@ -167,15 +175,15 @@ enum ShopPDFRenderer {
         ])
     }
 
-    private static func fitted(_ image: UIImage) -> CGSize {
-        let scale = min(width / image.size.width, photoHeight / image.size.height, 1)
+    private static func fitted(_ image: UIImage, maxHeight: CGFloat = photoHeight) -> CGSize {
+        let scale = min(width / image.size.width, maxHeight / image.size.height, 1)
         return CGSize(width: image.size.width * scale, height: image.size.height * scale)
     }
 
     /// Twice the printed size is plenty; a JPEG keeps the file small enough to text.
-    private static func shrunk(_ url: URL) -> UIImage? {
+    private static func shrunk(_ url: URL, maxHeight: CGFloat) -> UIImage? {
         guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-        let size = fitted(image)
+        let size = fitted(image, maxHeight: maxHeight)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.opaque = true

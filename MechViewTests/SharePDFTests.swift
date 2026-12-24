@@ -27,6 +27,18 @@ private func finding(_ id: String, _ severity: Severity) -> ShopFinding {
         transcript: "words \(id)", troubleCodes: [])
 }
 
+private struct StillFactory: FrameSourceFactory {
+    let still: Data
+
+    struct Frames: FrameProviding {
+        let still: Data
+        var durationSeconds: Double { 10 }
+        func jpegFrame(atSeconds: Double) async throws -> Data { still }
+    }
+
+    func frames(for originalURL: URL) async throws -> FrameProviding { Frames(still: still) }
+}
+
 @MainActor
 struct ShopPDFRendererTests {
     @Test func drawsSelectableTextAndPaginatesPhotos() throws {
@@ -85,17 +97,52 @@ struct SharePDFViewModelTests {
         #expect(defaults.string(forKey: "share.technician") == "Ben", "Re-sharing an old report changes no default")
     }
 
-    @Test func aSpokenMileageIsOfferedButNeverFilledIn() async throws {
+    @Test func mileagesAreOfferedButNeverFilledIn() async throws {
         let (store, run, folder, defaults) = try await rig()
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = try await store.update(run) { $0.spokenOdometer = "88,120 miles" }
         let sheet = model(store, run, defaults)
         await sheet.load()
         #expect(sheet.odometer.isEmpty)
-        #expect(sheet.suggestedOdometer == "88,120 miles")
-        sheet.useSuggestedOdometer()
+        #expect(sheet.suggestions.map(\.value) == ["88,120 miles"])
+
+        _ = try await store.update(run) { $0.shownOdometer = "88120 miles" }
+        await sheet.load()
+        #expect(sheet.suggestions.map(\.label) == ["Use 88120 miles, seen on the dashboard"], "Same digits: one offer")
+
+        _ = try await store.update(run) { $0.shownOdometer = "86120" }
+        await sheet.load()
+        #expect(sheet.suggestions.map(\.value) == ["86120", "88,120 miles"], "A disagreement shows both")
+        sheet.use(sheet.suggestions[1])
         #expect(sheet.odometer == "88,120 miles")
-        #expect(sheet.suggestedOdometer == nil)
+        #expect(sheet.suggestions.isEmpty)
+    }
+
+    @Test func theDashboardStillGoesInThePDFUnlessTurnedOff() async throws {
+        let (store, run, folder, defaults) = try await rig()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try await store.update(run) { $0.odometerSeconds = 4 }
+        let still = try Data(contentsOf: photo(in: folder))
+        let factory = StillFactory(still: still)
+        func sheet() -> SharePDFViewModel {
+            SharePDFViewModel(
+                runID: run, store: store, cards: [], vehicle: nil, date: Date(timeIntervalSince1970: 0),
+                defaults: defaults, frames: factory)
+        }
+        let first = sheet()
+        await first.load()
+        #expect(first.odometerPhoto == still)
+        #expect(first.includesOdometerPhoto)
+        let url = try #require(await first.makePDF())
+        #expect(PDFDocument(url: url)?.string?.contains("Dashboard, from the walkaround video") == true)
+
+        first.includesOdometerPhoto = false
+        await first.save()
+        let again = sheet()
+        await again.load()
+        #expect(!again.includesOdometerPhoto)
+        let without = try #require(await again.makePDF())
+        #expect(PDFDocument(url: without)?.string?.contains("Dashboard") == false)
     }
 
     @Test func namesAreRememberedAndJobNumbersBelongToTheReport() async throws {

@@ -234,4 +234,15 @@ struct Pass1DecoderTests {
             #expect(try miles(reply) == nil, "\(reply)")
         }
     }
+
+    @Test func readsTheDashboardOdometerAndWhenItWasShown() throws {
+        let both = try Pass1Decoder.decode(Data(
+            #"{"findings":[],"odometer_shown":"88120 mi","odometer_timestamp_seconds":12.5}"#.utf8))
+        #expect(both.shownOdometer == "88120 mi")
+        #expect(both.odometerSeconds == 12.5)
+        for reply in [#"{"findings":[]}"#, #"{"findings":[],"odometer_timestamp_seconds":-1}"#,
+                      #"{"findings":[],"odometer_timestamp_seconds":"12"}"#] {
+            #expect(try Pass1Decoder.decode(Data(reply.utf8)).odometerSeconds == nil, "\(reply)")
+        }
+    }
 }

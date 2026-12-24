@@ -54,6 +54,9 @@ public struct ShopDocument: Sendable, Equatable {
         public let items: [Item]
     }
 
+    /// The key of the dashboard still among the renderer's photos; finding ids are "f1", "f2", ...
+    public static let odometerPhotoID = "odometer"
+
     public let disclaimer: String
     public let repairOrderLine: String?
     /// Bottom of every page, so a loose sheet still says which job it belongs to.

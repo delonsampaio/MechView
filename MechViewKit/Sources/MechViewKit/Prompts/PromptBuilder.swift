@@ -11,7 +11,10 @@ public enum PromptBuilder {
     the mechanic discusses, following the system instruction and the required JSON schema. \
     Return {"findings": []} if there are no inspection findings. Also return `odometer`: the vehicle's \
     mileage only if the mechanic says it aloud, as digits with the unit they said; otherwise null. Never \
-    read it from the picture or estimate it.
+    read it from the picture or estimate it. Separately, and only for these two fields, look at the \
+    dashboard: if the total odometer is readable, return `odometer_shown` (the digits and unit exactly as \
+    displayed, never a trip meter) and `odometer_timestamp_seconds` (the clearest moment it is readable). \
+    If it is not clearly readable, return null for both.
     """
 
     public static func pass2TaskPrompt(component: String, visualTargetHint: String) -> String {
@@ -62,8 +65,11 @@ public enum PromptBuilder {
                 ]),
             ]),
             "odometer": .object(["type": .array([.string("string"), .string("null")])]),
+            "odometer_shown": .object(["type": .array([.string("string"), .string("null")])]),
+            "odometer_timestamp_seconds": .object(["type": .array([.string("number"), .string("null")])]),
         ]),
-        "required": .array([.string("findings"), .string("odometer")]),
+        "required": .array(["findings", "odometer", "odometer_shown", "odometer_timestamp_seconds"]
+            .map(JSONValue.string)),
     ])
 
     static let pass2Schema: JSONValue = .object([

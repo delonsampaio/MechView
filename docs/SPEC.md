@@ -153,7 +153,7 @@ Deferred idea (from the Prompt 2 review, build only if the validation clips show
   ]
 }
 ```
-Added 2026-12-23: a top-level `odometer` (`string | null`), the mileage only if the mechanic says it aloud. It is offered when sharing and never filled in by itself.
+Added 2026-12-23: a top-level `odometer` (`string | null`), the mileage only if the mechanic says it aloud. It is offered when sharing and never filled in by itself. Also `odometer_shown` (total odometer read off the dashboard, never a trip meter) and `odometer_timestamp_seconds`; the app shows the still from that moment and puts it in the shop PDF unless turned off.
 
 Clarifications (Claude's calls): `measured_value` is `string | null` (null when no measurement was spoken); `dtc_codes` is `[]` when none; `id` from the model is ignored and replaced by a client-assigned `f1`, `f2`, … (§5.2); `timestamp_seconds` is a non-negative number. The decoder is lenient on extra keys and strict on enums; a bad finding is dropped with a logged error, not a whole-run failure.
 

@@ -213,7 +213,11 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
         #expect((s["required"] as? [String])?.contains("odometer") == true)
         let prompt = PromptBuilder.pass1TaskPrompt
         #expect(prompt.contains("only if the mechanic says it aloud"))
-        #expect(prompt.contains("Never read it from the picture"))
+        #expect((top["odometer_shown"] as? [String: Any])?["type"] as? [String] == ["string", "null"])
+        #expect((top["odometer_timestamp_seconds"] as? [String: Any])?["type"] as? [String] == ["number", "null"])
+        let required = s["required"] as? [String] ?? []
+        #expect(required.contains("odometer_shown") && required.contains("odometer_timestamp_seconds"))
+        #expect(prompt.contains("never a trip meter"))
     }
 
     @Test func systemInstructionIsSentAndContainsRules() throws {

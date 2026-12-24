@@ -49,3 +49,6 @@ number uses the existing `scope.repairOrderNumber`.
 Builder unit tests (order, edits, removed findings, unconfirmed vehicle, empty fields); a renderer test that
 opens the PDF and finds the text and page count; one UI test for the button and sheet. Owner checks a shared
 PDF on the iPhone.
+
+## Added 2026-12-23: dashboard odometer photo (owner approved)
+The analysis also returns the total odometer if it is readable on the dashboard, and when. The share sheet shows that still with both readings (dashboard and spoken) as tap-to-use suggestions; the box is never filled in by itself. The still goes in the PDF, under the header, unless switched off for that report. Purpose: evidence of the mileage at inspection time. It does not prove drop-off or pickup mileage, and an imported video's date is when it was added, not when it was recorded.

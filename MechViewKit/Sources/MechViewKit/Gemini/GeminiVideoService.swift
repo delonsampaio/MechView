@@ -281,6 +281,8 @@ extension GeminiVideoService {
             state.findingCount = findings.count
             state.worstSeverity = findings.first?.severity
             state.spokenOdometer = decoded.odometer
+            state.shownOdometer = decoded.shownOdometer
+            state.odometerSeconds = decoded.odometerSeconds
         }
         return findings
     }

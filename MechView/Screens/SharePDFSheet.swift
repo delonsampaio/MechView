@@ -12,9 +12,20 @@ final class SharePDFViewModel: Identifiable {
     var technician = ""
     var repairOrder = ""
     var odometer = ""
-    /// Heard in the video. Offered while the odometer box is empty.
-    private var spokenOdometer: String?
-    var suggestedOdometer: String? { odometer.isEmpty ? spokenOdometer : nil }
+    struct Suggestion: Identifiable, Equatable {
+        let value: String
+        let source: String
+        var id: String { source }
+        var label: String { "Use \(value), \(source)" }
+    }
+
+    private var found: [Suggestion] = []
+    /// What the video offers, while the odometer box is empty. Two only when they disagree.
+    var suggestions: [Suggestion] { odometer.isEmpty ? found : [] }
+    /// The dashboard at the moment the mileage was readable.
+    private(set) var odometerPhoto: Data?
+    private(set) var isReadingPhoto = false
+    var includesOdometerPhoto = true
     /// Both names are already known, so they can show as one line.
     private(set) var namesAreSaved = false
     @ObservationIgnored private var loaded: (shop: String, technician: String)?
@@ -27,10 +38,11 @@ final class SharePDFViewModel: Identifiable {
     @ObservationIgnored private let vehicle: VehicleRecord?
     @ObservationIgnored private let date: Date
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let frames: any FrameSourceFactory
 
     init(
         runID: UUID, store: any InspectionStore, cards: [ReportCard], vehicle: VehicleRecord?, date: Date,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard, frames: any FrameSourceFactory = FrameExtractorFactory()
     ) {
         self.runID = runID
         self.store = store
@@ -38,6 +50,7 @@ final class SharePDFViewModel: Identifiable {
         self.vehicle = vehicle
         self.date = date
         self.defaults = defaults
+        self.frames = frames
     }
 
     func load() async {
@@ -46,14 +59,26 @@ final class SharePDFViewModel: Identifiable {
         technician = state?.technician ?? defaults.string(forKey: Self.technicianKey) ?? ""
         repairOrder = state?.scope?.repairOrderNumber ?? ""
         odometer = state?.odometer ?? ""
-        spokenOdometer = state?.spokenOdometer
+        found = []
+        if let shown = state?.shownOdometer { found.append(Suggestion(value: shown, source: "seen on the dashboard")) }
+        if let heard = state?.spokenOdometer, found.first.map({ digits($0.value) != digits(heard) }) ?? true {
+            found.append(Suggestion(value: heard, source: "heard in the video"))
+        }
+        includesOdometerPhoto = state?.omitsOdometerPhoto != true
         namesAreSaved = !shopName.isEmpty && !technician.isEmpty
         loaded = (shopName, technician)
+
+        guard let state, let seconds = state.odometerSeconds else { return }
+        isReadingPhoto = true
+        defer { isReadingPhoto = false }
+        // Without the video there is simply no picture.
+        let original = store.url(for: .original(state.originalFileName), run: runID)
+        odometerPhoto = try? await frames.frames(for: original).jpegFrame(atSeconds: seconds)
     }
 
-    func useSuggestedOdometer() {
-        if let suggestedOdometer { odometer = suggestedOdometer }
-    }
+    private func digits(_ text: String) -> String { text.filter(\.isNumber) }
+
+    func use(_ suggestion: Suggestion) { odometer = suggestion.value }
 
     /// Keeps what was typed, with this report and as the phone's default names. Closing the sheet calls it.
     func save() async { await save(stampingNames: false) }
@@ -66,13 +91,14 @@ final class SharePDFViewModel: Identifiable {
         if shopChanged { defaults.set(shopName, forKey: Self.shopKey) }
         if technicianChanged { defaults.set(technician, forKey: Self.technicianKey) }
         let ro = trimmed(repairOrder), miles = trimmed(odometer)
-        let shop = shopName, tech = technician
+        let shop = shopName, tech = technician, omitsPhoto = includesOdometerPhoto ? nil : true as Bool?
         // A failure here only means retyping next time.
         _ = try? await store.update(runID) { state in
             var scope = state.scope ?? InspectionScope()
             scope.repairOrderNumber = ro.isEmpty ? nil : ro
             state.scope = scope
             state.odometer = miles.isEmpty ? nil : miles
+            state.omitsOdometerPhoto = omitsPhoto
             if stampingNames || shopChanged { state.shopName = shop }
             if stampingNames || technicianChanged { state.technician = tech }
         }
@@ -100,12 +126,17 @@ final class SharePDFViewModel: Identifiable {
                     id: $0.id, severity: $0.severity, component: $0.component, measurement: $0.measuredValue,
                     summary: $0.customerSummary, transcript: $0.transcript, troubleCodes: $0.troubleCodes)
             })
-        let photos = Dictionary(cards.compactMap { card in card.imageURL.map { (card.id, $0) } }) { first, _ in first }
-        let data = ShopPDFRenderer.render(document, photos: photos)
+        var photos = Dictionary(cards.compactMap { card in card.imageURL.map { (card.id, $0) } }) { first, _ in first }
         do {
             let folder = URL.temporaryDirectory.appendingPathComponent("ShopPDF", isDirectory: true)
             try? FileManager.default.removeItem(at: folder)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if includesOdometerPhoto, let odometerPhoto {
+                let url = folder.appendingPathComponent("dashboard.jpg")
+                try odometerPhoto.write(to: url, options: .atomic)
+                photos[ShopDocument.odometerPhotoID] = url
+            }
+            let data = ShopPDFRenderer.render(document, photos: photos)
             // The VIN is never part of the name.
             let safe = ro.map { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" ? $0 : "-" }
             let name = safe.isEmpty ? "Inspection" : "Inspection RO \(String(safe.prefix(30)))"
@@ -138,9 +169,20 @@ struct SharePDFSheet: View {
                     field("RO number", $model.repairOrder, id: "share.repairOrder", keyboard: .numbersAndPunctuation)
                         .focused($repairOrderFocused)
                     field("Odometer", $model.odometer, id: "share.odometer", keyboard: .numbersAndPunctuation)
-                    if let heard = model.suggestedOdometer {
-                        Button("Use \(heard), heard in the video", action: model.useSuggestedOdometer)
+                    ForEach(model.suggestions) { suggestion in
+                        Button(suggestion.label) { model.use(suggestion) }
                             .accessibilityIdentifier("share.useOdometer")
+                    }
+                }
+                if let data = model.odometerPhoto, let image = UIImage(data: data) {
+                    Section("Dashboard from the video") {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 200)
+                            .accessibilityLabel("Dashboard from the video")
+                        Toggle("Add this photo to the PDF", isOn: $model.includesOdometerPhoto)
+                            .accessibilityIdentifier("share.includeOdometerPhoto")
                     }
                 }
                 Section("Remembered on this phone") {
@@ -170,7 +212,7 @@ struct SharePDFSheet: View {
                     Label("Share", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.isMaking)
+                .disabled(model.isMaking || model.isReadingPhoto)
                 .padding(16)
                 .background(.bar)
                 .accessibilityIdentifier("share.send")
