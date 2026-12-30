@@ -1147,7 +1147,7 @@ struct VehicleViewModelTests {
         await model.lookUp()
         #expect(model.recallsSubject == "2003 HONDA ACCORD")
         #expect(model.recallsHeader == "Recalls (2) for 2003 HONDA ACCORD")
-        #expect(model.recallsCardLine == "2 recalls listed for this model (not VIN-confirmed)")
+        #expect(model.recallsCardLine == "2 recalls for this model. Check the VIN to see which apply to this car.")
 
         // Untrusted: both say what was queried, marked unconfirmed.
         let run2 = try await rig.makeRun()
@@ -1162,7 +1162,7 @@ struct VehicleViewModelTests {
         #expect(model2.recallsHeader == "Recalls (1) for 2003 HONDA Accord (unconfirmed)")
         // One bracket only on the card line: no "(unconfirmed) (not VIN-confirmed)".
         #expect(model2.recallsCardLine
-            == "1 recall listed for 2003 HONDA Accord (unconfirmed vehicle, not VIN-confirmed)")
+            == "1 recall for 2003 HONDA Accord (unconfirmed vehicle). Check the VIN to see if it applies to this car.")
 
         // Untrusted no match: header and card name what was queried, marked unconfirmed.
         let run3 = try await rig.makeRun()
@@ -1193,7 +1193,7 @@ struct VehicleViewModelTests {
         #expect(model4.recallsHeader == "Recalls for 2003 HONDA F150")
         await model4.pickModel("F-150")
         #expect(model4.recallsHeader == "Recalls (1) for 2003 HONDA F-150")
-        #expect(model4.recallsCardLine == "1 recall listed for 2003 HONDA F-150 (not VIN-confirmed)")
+        #expect(model4.recallsCardLine == "1 recall for 2003 HONDA F-150. Check the VIN to see if it applies to this car.")
     }
 
     // MARK: Wiring

@@ -45,6 +45,18 @@ public struct RunState: Codable, Sendable, Equatable {
     public var status: InspectionStatus?
     /// Audit timestamp for the lifecycle layer. Not stamped in M1.
     public var updatedAt: Date?
+    /// Typed by the mechanic when sharing, for the repair order.
+    public var odometer: String?
+    /// The mileage heard in the video, offered when sharing until the mechanic accepts or types one.
+    public var spokenOdometer: String?
+    /// The mileage read off the dashboard, and when it was on screen (for the still in the PDF).
+    public var shownOdometer: String?
+    public var odometerSeconds: Double?
+    /// The mechanic turned the dashboard still off for this report's PDF.
+    public var omitsOdometerPhoto: Bool?
+    /// The names on this report when it was shared, so a shared phone never relabels it.
+    public var shopName: String?
+    public var technician: String?
 
     public init(
         schemaVersion: Int = 1,

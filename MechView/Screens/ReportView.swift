@@ -20,6 +20,7 @@ struct ReportView: View {
     @State private var showsVehicleSheet = false
     @State private var viewer: PhotoViewerModel?
     @State private var editor: EditFindingViewModel?
+    @State private var share: SharePDFViewModel?
     @State private var vehicleLoaded = false
     /// The scroll view's height, so a tall portrait photo can be capped to a share of the screen.
     @State private var containerHeight: CGFloat = 0
@@ -80,6 +81,21 @@ struct ReportView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if model.phase == .loaded {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Share PDF", systemImage: "square.and.arrow.up") {
+                        share = SharePDFViewModel(
+                            runID: model.runID, store: store, cards: model.sections.flatMap(\.cards),
+                            vehicle: vehicle?.record, date: model.inspectionDate ?? .now)
+                    }
+                    .accessibilityIdentifier("report.share")
+                }
+            }
+        }
+        .sheet(item: $share) { model in
+            SharePDFSheet(model: model, onClose: { share = nil })
+        }
         .task {
             // Consumed at the first load attempt, so a report left early or one that fails to load is never
             // searched later from Home. The value read here is what this run of the task acts on.

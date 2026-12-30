@@ -247,6 +247,25 @@ private func rawFinding(
         #expect(state.worstSeverity == nil)
     }
 
+    @Test func pass1KeepsTheSpokenMileageOnTheRun() async throws {
+        let f = try await Fixture()
+        let said = ScriptedClient(reply: { _ in #"{"findings":[],"odometer":"88120"}"# })
+        _ = try await f.service(said).runPass1(run: f.run, revision: f.revision, config: f.config)
+        #expect(try await f.store.state(for: f.run).spokenOdometer == "88120")
+
+        let seen = ScriptedClient(reply: { _ in
+            #"{"findings":[],"odometer_shown":"88121","odometer_timestamp_seconds":999}"#
+        })
+        _ = try await f.service(seen).runPass1(run: f.run, revision: f.revision, config: f.config)
+        let state = try await f.store.state(for: f.run)
+        #expect(state.shownOdometer == "88121")
+        #expect(state.odometerSeconds == 999, "The frame reader clamps it to the video")
+
+        let silent = ScriptedClient(reply: { _ in #"{"findings":[],"odometer":null}"# })
+        _ = try await f.service(silent).runPass1(run: f.run, revision: f.revision, config: f.config)
+        #expect(try await f.store.state(for: f.run).spokenOdometer == nil)
+    }
+
     @Test func pass1PersistsTheRedactedCallLog() async throws {
         let key = "AIzaSy-SECRET-TEST-KEY-123"
         let f = try await Fixture()

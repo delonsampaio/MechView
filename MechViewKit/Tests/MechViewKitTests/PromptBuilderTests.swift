@@ -206,6 +206,20 @@ private func pass2(_ config: GeminiRunConfig = GeminiRunConfig()) throws -> [Str
         #expect(required.contains("severity"))
     }
 
+    @Test func pass1AsksForTheMileageOnlyIfSpoken() throws {
+        let s = try #require(try genConfig(try pass1())["responseJsonSchema"] as? [String: Any])
+        let top = try #require(s["properties"] as? [String: Any])
+        #expect((top["odometer"] as? [String: Any])?["type"] as? [String] == ["string", "null"])
+        #expect((s["required"] as? [String])?.contains("odometer") == true)
+        let prompt = PromptBuilder.pass1TaskPrompt
+        #expect(prompt.contains("only if the mechanic says it aloud"))
+        #expect((top["odometer_shown"] as? [String: Any])?["type"] as? [String] == ["string", "null"])
+        #expect((top["odometer_timestamp_seconds"] as? [String: Any])?["type"] as? [String] == ["number", "null"])
+        let required = s["required"] as? [String] ?? []
+        #expect(required.contains("odometer_shown") && required.contains("odometer_timestamp_seconds"))
+        #expect(prompt.contains("never a trip meter"))
+    }
+
     @Test func systemInstructionIsSentAndContainsRules() throws {
         let si = try #require(try pass1()["systemInstruction"] as? [String: Any])
         let text = try #require((si["parts"] as? [[String: Any]])?[0]["text"] as? String)

@@ -225,4 +225,24 @@ struct Pass1DecoderTests {
         #expect(throws: (any Error).self) { try Pass1Decoder.decode(data(#"{"nope": 1}"#)) }
         #expect(throws: (any Error).self) { try Pass1Decoder.decode(data("this is not json")) }
     }
+
+    @Test func readsASpokenMileageAndIgnoresAnEmptyOne() throws {
+        func miles(_ json: String) throws -> String? { try Pass1Decoder.decode(Data(json.utf8)).odometer }
+        #expect(try miles(#"{"findings":[],"odometer":" 88,120 miles "}"#) == "88,120 miles")
+        for reply in [#"{"findings":[]}"#, #"{"findings":[],"odometer":null}"#, #"{"findings":[],"odometer":""}"#,
+                      #"{"findings":[],"odometer":"unknown"}"#, #"{"findings":[],"odometer":88120}"#] {
+            #expect(try miles(reply) == nil, "\(reply)")
+        }
+    }
+
+    @Test func readsTheDashboardOdometerAndWhenItWasShown() throws {
+        let both = try Pass1Decoder.decode(Data(
+            #"{"findings":[],"odometer_shown":"88120 mi","odometer_timestamp_seconds":12.5}"#.utf8))
+        #expect(both.shownOdometer == "88120 mi")
+        #expect(both.odometerSeconds == 12.5)
+        for reply in [#"{"findings":[]}"#, #"{"findings":[],"odometer_timestamp_seconds":-1}"#,
+                      #"{"findings":[],"odometer_timestamp_seconds":"12"}"#] {
+            #expect(try Pass1Decoder.decode(Data(reply.utf8)).odometerSeconds == nil, "\(reply)")
+        }
+    }
 }

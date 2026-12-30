@@ -45,7 +45,25 @@ Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentPr
 - [x] Report photo viewer (branch `m2-photo-viewer`): tap a finding photo for full screen with pinch/double-tap zoom and pan, arrow on/off, swipe between findings, full-size re-read of the same moment from the original video. Phone check pending (`docs/VALIDATION.md`). Design: `docs/superpowers/specs/2026-12-22-m2-photo-viewer-design.md`
 - [ ] Offline bundled `OBDex` (CC0-1.0) DTC lookup dictionary
 - [ ] Local vehicle inspection history, including previously declined/recommended work
-- [ ] Basic shop profile (shop name, logo, phone) + polished PDF and native share-sheet export
+- [ ] Basic shop profile (shop name, logo, phone) + polished PDF and native share-sheet export (shop copy PDF built on `m2-pdf-share`; logo, phone and a customer copy still open)
+
+Before a first real shop tries it (research 2026-12-23):
+- [ ] Gemini key on the paid tier, so customer videos are not used for training
+- [ ] Delete a report (and its uploaded video)
+- [ ] The shop's consent to record audio in the bay
+
+Later, after the proof of concept (research 2026-12-23):
+- [ ] Repair order picked from a list of jobs sent to the app (needs logins, a server and a link to the shop's software)
+- [ ] Odometer from a photo of the dashboard, with miles/km, confirmed by the mechanic
+- [ ] Shop name, logo and phone on a settings screen
+- [ ] Technician picker for shared phones, then logins
+- [ ] A customer copy of the PDF (a shop copy exists)
+
+Before a public App Store release:
+- [ ] Gemini key moved to a server (it is in the app today)
+- [ ] Permission asked before video goes to third-party AI (guideline 5.1.2(i))
+- [ ] Privacy policy, App Privacy labels, `PrivacyInfo.xcprivacy`
+- [ ] Prompt Playground hidden in Release builds
 
 ## Milestone 3 (v2.0) — Connected shop team SaaS (NOT started)
 Interfaces to keep decoupled in M1: `GeminiClient` (config-only key/model swap), `RequestAuthorizer`, `InspectionStore`.

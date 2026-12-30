@@ -203,8 +203,10 @@ final class VehicleViewModel {
         case .checked:
             let count = lookup.recalls.count
             let name = (vehicle.trusted && sameName) ? "this model" : (askedFor ?? "this model")
-            let qualifier = vehicle.trusted ? "not VIN-confirmed" : "unconfirmed vehicle, not VIN-confirmed"
-            return "\(count) recall\(count == 1 ? "" : "s") listed for \(name) (\(qualifier))"
+            let which = count == 1 ? "if it applies" : "which apply"
+            let qualifier = vehicle.trusted ? "" : " (unconfirmed vehicle)"
+            return "\(count) recall\(count == 1 ? "" : "s") for \(name)\(qualifier). "
+                + "Check the VIN to see \(which) to this car."
         case .notChecked(let reason):
             return "Recalls couldn't be checked (\(reason))"
         case .needsModelPick:
