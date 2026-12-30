@@ -502,3 +502,40 @@ Answer each, giving what to do now in the proof of concept and what to do later:
 
 Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark them unverified. Separate facts from your judgement. No code. Under 600 words.
 ```
+
+## [FOR VS CODE GEMINI] Services the technician recommends aloud (model: Carbon)
+
+```
+Act as a read-only product and design researcher. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/ROADMAP.md, @docs/SPEC.md, @MechViewKit/Sources/MechViewKit/Prompts/DefaultSystemInstruction.swift, @MechViewKit/Sources/MechViewKit/Prompts/PromptBuilder.swift and @MechViewKit/Sources/MechViewKit/Models/ShopDocument.swift.
+
+Planned feature (backlog, not being built yet): when the mechanic says aloud that a service is needed (oil change, brake fluid flush, and the like), it appears in its own "Services" section of the report and shop copy PDF, with no photo or arrow. The app never suggests a service from mileage or on its own, and never invents prices, labor hours or intervals.
+
+Research and answer:
+1. How do digital vehicle inspection products and shop management systems present recommended services compared with inspection findings? What statuses or urgency levels do they use (due now, due soon, overdue, declined, completed)?
+2. What does parts or estimating need for each service (for example fluid type, capacity, mileage)? Which of those could the technician realistically say aloud, and which must never be filled in by the app?
+3. When is something a service and when is it a defect finding? Give rules for unclear cases, such as leaking brake fluid plus "needs a flush", worn pads "needs a brake job", or "oil change is fine", so nothing is listed twice or lost.
+4. What should the report and PDF section look like, and what should the technician be able to edit, add or remove by hand?
+5. How should the existing analysis request and saved data change? Today each finding needs a timestamp and gets a still photo and a square. Cover older saved reports.
+6. List test sentences a technician might say, including noisy or vague ones, with the expected result for each.
+7. Which paid, free and open-source databases or APIs hold information useful for this (service names, fluid types and capacities, service-related parts, OEM maintenance schedules)? For each give coverage, cost, licence (including whether an app may store, show or redistribute the data) and how current it is. Such data may only inform the parts department; the app still never suggests a service itself.
+
+Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark them unverified. Separate facts from your judgement. End with a short recommended first version and what to leave for later. No code. Under 1000 words.
+```
+
+## [FOR VS CODE GEMINI] Part number lookup by VIN (model: Carbon)
+
+```
+Act as a read-only product and technical researcher. First read @GEMINI.md and follow its rules. Then read @CLAUDE.md, @docs/ROADMAP.md and @docs/SPEC.md. MechView is a proof of concept: one iPhone, no backend, no login, no third-party SDKs, shop software not known. Today the VIN is sent only to NHTSA.
+
+Idea (backlog, not being built yet): for a repair the technician calls out, look up the OEM and aftermarket part numbers that fit that car by VIN and show them to the parts department. A person confirms before anything is ordered.
+
+Research and answer:
+1. Which data sources give part numbers and fitment by VIN in the US, for OEM and for aftermarket? For each: who can get access (a proof of concept by one developer, a shop, a software company), cost if published, API availability, licence limits on storing or showing results, and whether NHTSA or any free source offers part numbers at all.
+2. How accurate is VIN-only fitment? When is more needed (engine, trim, production date, position, the part already on the car)?
+3. Can parts be looked up through the parts-ordering or shop management tools shops already use, so the app only hands over the VIN and the part name? How does that handoff work?
+4. The mechanic is the expert. What is the risk of naming a part from a photo alone, compared with only from what the technician said or typed?
+5. What would have to change in this app (server, keys, sending the VIN to another company, privacy disclosure)?
+6. Separately list paid, free and open-source databases or APIs for part numbers, fitment or vehicle data, including open datasets and public GitHub projects. For each give coverage, cost, licence (including commercial use and redistribution), how current and trustworthy it is, and whether it has real part numbers or only vehicle data.
+
+Cite official documentation or vendor URLs for factual claims, and if you cannot browse, say so and mark them unverified. Separate facts from your judgement. End with a recommended cheapest first step for a proof of concept and what to leave for later. No code. Under 900 words.
+```

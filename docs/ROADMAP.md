@@ -47,6 +47,10 @@ Interfaces to keep decoupled in M1: `VehicleDataProvider` / `VehicleEnrichmentPr
 - [ ] Local vehicle inspection history, including previously declined/recommended work
 - [ ] Basic shop profile (shop name, logo, phone) + polished PDF and native share-sheet export (shop copy PDF built on `m2-pdf-share`; logo, phone and a customer copy still open)
 
+Backlog (owner, 2026-12-30; needs design approval):
+- [ ] Recommended services the technician says aloud (oil change, brake flush and the like) listed in their own "Services" section of the report and PDF, with no photo or arrow needed; never suggested by the app from mileage or on its own (research: `docs/research/2026-12-30-services-research.md`)
+- [ ] Part lookup by VIN (OEM and aftermarket) for repairs the technician calls out, confirmed by a person before ordering; part numbers only from a real parts catalog, never from the AI (research: `docs/research/2026-12-30-part-lookup-research.md`)
+
 Before a first real shop tries it (research 2026-12-23):
 - [ ] Gemini key on the paid tier, so customer videos are not used for training
 - [ ] Delete a report (and its uploaded video)
